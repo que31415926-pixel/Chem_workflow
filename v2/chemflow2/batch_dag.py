@@ -41,6 +41,20 @@ def positive(value, name, upper):
     return value
 
 
+DISK_TYPES = {"pd-balanced": "SSD_TOTAL_GB", "pd-standard": "DISKS_TOTAL_GB"}
+
+
+def boot_disk_type(profile):
+    """Boot/scratch disk type. pd-balanced counts against the regional SSD_TOTAL_GB quota; pd-standard
+    against DISKS_TOTAL_GB, which is far larger on new projects and is needed for DLPNO jobs whose PNO
+    integral files exceed what the SSD quota can hold. regional_disk_limit_gb must describe the quota
+    of the chosen type (quota_profile fills it accordingly)."""
+    kind = profile.get("boot_disk_type", "pd-balanced")
+    if kind not in DISK_TYPES:
+        raise ValueError("boot_disk_type must be one of " + ", ".join(sorted(DISK_TYPES)))
+    return kind
+
+
 def schedule(plan, profile, run, input_hash):
     if not re.fullmatch(r"cf-[0-9a-f]{32}", run) or not re.fullmatch(r"[0-9a-f]{64}", input_hash):
         raise ValueError("invalid run identity or source hash")
@@ -54,6 +68,7 @@ def schedule(plan, profile, run, input_hash):
     if configured_pack is not None:
         positive(configured_pack, "tasks_per_slot", 100)
     overhead = positive(profile["overhead_gb"], "overhead_gb", 65536)
+    disk_type = boot_disk_type(profile)
     if overhead < 32:
         raise ValueError("reserve at least 32 GB beyond scratch for OS, image and evidence")
     node = validate_node(dict(profile["node"], placement="controller"))
@@ -117,7 +132,7 @@ def schedule(plan, profile, run, input_hash):
                     "runnables": [{"container": {"imageUri": profile["image"],
                                                   "entrypoint": "python3", "commands": commands,
                                                   "options": shm_option(resources["memory_mb"])}}]}
-            policy = {"machineType": machine_type, "bootDisk": {"type": "pd-balanced",
+            policy = {"machineType": machine_type, "bootDisk": {"type": disk_type,
                                                                 "sizeGb": disk_gb}}
             spec = {"labels": {"chemflow-run": run},
                     "taskGroups": [{"taskSpec": task, "taskCount": len(slots),

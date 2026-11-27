@@ -94,7 +94,8 @@ def quota_profile(profile):
     cpus = headroom(regional, "CPUS")
     if any(q["metric"] == "CPUS_ALL_REGIONS" for q in global_limits.get("quotas", [])):
         cpus = min(cpus, headroom(global_limits, "CPUS_ALL_REGIONS"))
-    disk = headroom(regional, "SSD_TOTAL_GB")
+    from .batch_dag import DISK_TYPES, boot_disk_type
+    disk = headroom(regional, DISK_TYPES[boot_disk_type(profile)])
     limits = dict(profile, regional_vcpu_limit=min(cpus, profile.get("regional_vcpu_limit", cpus)),
                   regional_disk_limit_gb=min(disk, profile.get("regional_disk_limit_gb", disk)))
     # Every supported machine is E2; E2_CPUS is a separate, often smaller, regional quota.

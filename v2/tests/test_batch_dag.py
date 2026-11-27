@@ -177,6 +177,18 @@ class BatchDagTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "regional quota"):
             batch_dag.schedule(self.plan, self.profile, RUN, "a"*64)
 
+    def test_boot_disk_type_is_configurable_and_validated(self):
+        rows = batch_dag.schedule(self.plan, self.profile, RUN, "a"*64)
+        self.assertTrue(all(r["spec"]["allocationPolicy"]["instances"][0]["policy"]["bootDisk"]["type"] == "pd-balanced"
+                            for r in rows))
+        self.profile["boot_disk_type"] = "pd-standard"
+        rows = batch_dag.schedule(self.plan, self.profile, RUN, "a"*64)
+        self.assertTrue(all(r["spec"]["allocationPolicy"]["instances"][0]["policy"]["bootDisk"]["type"] == "pd-standard"
+                            for r in rows))
+        self.profile["boot_disk_type"] = "local-ssd"
+        with self.assertRaisesRegex(ValueError, "boot_disk_type"):
+            batch_dag.schedule(self.plan, self.profile, RUN, "a"*64)
+
     def test_cleanup_preserves_evidence_and_refuses_active_jobs(self):
         info = {"workflow": True, "executions": [],
                 "jobs": [{"name": RUN + "-a0", "status": {"state": "RUNNING"}}]}

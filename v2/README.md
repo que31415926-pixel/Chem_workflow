@@ -1,13 +1,13 @@
 # ChemFlow 2.0 dev4
 
-笔记本编译研究协议，云端按依赖运行计算，结果可按任务取回并校验。客户端需要 Python 3.10+。从仓库根目录进入 v2 后运行以下命令。该示例只在本地生成输入和调度计划。
+笔记本编译研究协议，云端按依赖运行计算，结果可按任务取回并校验。客户端需要 Python 3.10+。从仓库根目录进入 v2 后运行以下命令。该示例在仓库根目录的 `runs/` 下生成输入和调度计划。请使用尚不存在的输出目录。
 
 ```sh
 cd v2
 python3 -m chemflow2 --version
-python3 -m chemflow2 compile-study examples/water-calibration/study.json water-inputs
-python3 -m chemflow2 validate water-inputs/plan.json
-python3 -m chemflow2 batch plan examples/batch-profile.example.json water-inputs/plan.json
+python3 -m chemflow2 compile-study examples/water-calibration/study.json ../runs/water-inputs
+python3 -m chemflow2 validate ../runs/water-inputs/plan.json
+python3 -m chemflow2 batch plan examples/batch-profile.example.json ../runs/water-inputs/plan.json
 ```
 
 可在虚拟环境中用 `python3 -m pip install ./v2` 从仓库根目录安装命令行工具。安装后可从任意目录运行 `chemflow2 --help`。本地执行动力学积分时可安装 `./v2[kinetics]`。

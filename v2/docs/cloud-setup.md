@@ -1,6 +1,6 @@
 # 单账号私有计算环境
 
-准备一台有 Python 3.10+ 的笔记本、Google Cloud CLI、一个独立的 Google Cloud 项目，以及获准在该项目的私有构建与计算环境使用的 ORCA 6 Linux x86-64 OpenMPI 4.1.6 官方安装包。项目应由账户持有人管理，已按提供商政策开通试用且具备所选区域配额。首次执行时复用 gcloud 当前账号，若尚未登录则启动浏览器授权。建议先用 `gcloud auth list` 检查当前账号。若使用 Google Cloud Shell，可在私有会话中运行相同命令。构建和 MPI 均在云端执行。
+准备一台有 Python 3.10+ 的笔记本、Google Cloud CLI、一个独立的 Google Cloud 项目，以及获准在该项目的私有构建与计算环境使用的 [工具链锁定的 ORCA 6.1.0 Linux x86-64 / Open MPI 4.1.8 官方安装包](../../docs/orca-setup.md)。项目应由账户持有人管理，已按提供商政策开通试用且具备所选区域配额。首次执行时复用 gcloud 当前账号，若尚未登录则启动浏览器授权。建议先用 `gcloud auth list` 检查当前账号。若使用 Google Cloud Shell，可在私有会话中运行相同命令。构建和 MPI 均在云端执行。
 
 ## 查看资源与预算
 

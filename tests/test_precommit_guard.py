@@ -28,6 +28,7 @@ GH_PAT = "github" + "_pat_" + "11ABCDEFG0" + "abcdefghij_KLMNOPQRST"
 ORCA_BANNER = " " * 33 + "* " + "   ".join("ORCA") + " *\n"   # the program banner
 ORCA_END = "                             ****ORCA " + "TERMINATED NORMALLY****\n"
 SIXTY_MB = 60 * 1024 * 1024
+FIXTURE_MARKER = "SYNTHETIC-ORCA-FIXTURE"
 ZERO = "0" * 40
 
 
@@ -187,13 +188,57 @@ class PrecommitGuardTest(unittest.TestCase):
         self.stage("tail.txt", "...\n" + ORCA_END)
         self.assert_rejected("looks like ORCA output")
 
-    def test_orca_allowlist_exempts_only_orca_check(self):
-        self.write(".precommit-allowlist", "orca:tests/fixtures/*\n")
+    def test_orca_allowlist_applies_to_code_only(self):
+        self.write(".precommit-allowlist", "orca:parsers/*\n")
         self.git("add", ".precommit-allowlist")
-        self.stage("tests/fixtures/fake.log", ORCA_BANNER + ORCA_END)
+        self.stage("parsers/reader.py", "MARK = '" + ORCA_END.strip() + "'\n")
         self.assert_accepted()
-        self.stage("tests/fixtures/fake2.log", ORCA_BANNER + PEM_HEADER + "\n")
+        # an orca: entry still enforces the key checks ...
+        self.stage("parsers/other.py", "MARK = '" + ORCA_END.strip() + "'\n" + PEM_HEADER + "\n")
         self.assert_rejected("private-key block header")
+        self.git("rm", "-q", "--cached", "parsers/other.py")
+        # ... and never covers text logs, whatever the path
+        for name in ("parsers/copied.log", "parsers/notes.TXT", "parsers/run.dat"):
+            with self.subTest(name=name):
+                self.stage(name, ORCA_BANNER + ORCA_END)
+                self.assert_rejected("looks like ORCA output")
+                self.git("rm", "-q", "--cached", name)
+
+    def test_unmarked_realistic_log_in_fixture_dir_rejected(self):
+        # even with the old path-based entry, a real-looking log is refused
+        self.write(".precommit-allowlist", "orca:opskit/tests/*\n")
+        self.git("add", ".precommit-allowlist")
+        self.stage("opskit/tests/fixtures/real_k4.log",
+                   "\n" + ORCA_BANNER + "\nFINAL SINGLE POINT ENERGY -1076.1\n" + ORCA_END)
+        self.assert_rejected("real_k4.log")
+
+    def test_marked_synthetic_fixture_passes(self):
+        self.stage("opskit/tests/fixtures/fake.log",
+                   "# " + FIXTURE_MARKER + " (hand-written, not a real calculation)\n"
+                   + ORCA_BANNER + "FINAL SINGLE POINT ENERGY -1.0\n" + ORCA_END)
+        self.assert_accepted()
+
+    def test_marker_must_be_on_first_line(self):
+        self.stage("opskit/tests/fixtures/late_marker.log",
+                   ORCA_BANNER + "# " + FIXTURE_MARKER + "\n" + ORCA_END)
+        self.assert_rejected("looks like ORCA output")
+
+    def test_marked_fixture_still_gets_key_token_and_size_checks(self):
+        head = FIXTURE_MARKER + "\n" + ORCA_BANNER
+        self.stage("fx/key.log", head + PEM_HEADER + "\n")
+        self.assert_rejected("private-key block header")
+        self.git("rm", "-q", "--cached", "fx/key.log")
+        self.stage("fx/token.log", head + GH_TOKEN + "\n")
+        self.assert_rejected("access token")
+        self.git("rm", "-q", "--cached", "fx/token.log")
+        self.stage("fx/run.out", head)
+        self.assert_rejected("run.out")
+        self.git("rm", "-q", "--cached", "fx/run.out")
+        with open(self.root / "fx" / "big.log", "wb") as handle:
+            handle.write((head).encode())
+            handle.truncate(SIXTY_MB)
+        self.git("add", "fx/big.log")
+        self.assert_rejected("exceeds limit")
 
     # --- awkward paths (fail closed) ------------------------------------------
     def test_stage_number_like_names_cannot_bypass(self):
@@ -336,8 +381,8 @@ class PrecommitGuardTest(unittest.TestCase):
 
     def test_range_uses_head_allowlist_and_warns(self):
         base = self.git("rev-parse", "HEAD").stdout.strip()
-        self.commit_unchecked(".precommit-allowlist", "orca:fixtures/*\n", "allow")
-        head = self.commit_unchecked("fixtures/fake.log", ORCA_END, "fixture")
+        self.commit_unchecked(".precommit-allowlist", "orca:parsers/*\n", "allow")
+        head = self.commit_unchecked("parsers/reader.py", "MARK = '" + ORCA_END.strip() + "'\n", "parser")
         result = self.guard("--range", f"{base}..{head}")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("WARNING .precommit-allowlist is changed", result.stderr)
@@ -347,6 +392,18 @@ class PrecommitGuardTest(unittest.TestCase):
         result = self.guard("--range", f"{ZERO}..{head}")
         self.assertEqual(result.returncode, 1)
         self.assertIn("deep/x.out", result.stderr)
+
+    def test_range_rejects_unmarked_log_and_accepts_marked_one(self):
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        self.commit_unchecked(".precommit-allowlist", "orca:opskit/tests/*\n", "allow")
+        head = self.commit_unchecked("opskit/tests/fixtures/real.log", ORCA_BANNER + ORCA_END, "real")
+        result = self.guard("--range", f"{base}..{head}")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("real.log", result.stderr)
+        head = self.commit_unchecked("opskit/tests/fixtures/real.log",
+                                     FIXTURE_MARKER + "\n" + ORCA_BANNER + ORCA_END, "mark")
+        result = self.guard("--range", f"{head}~1..{head}")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_range_with_bad_revision_fails_closed(self):
         result = self.guard("--range", "nosuchrev..HEAD")

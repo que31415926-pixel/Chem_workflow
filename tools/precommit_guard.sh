@@ -20,15 +20,22 @@
 #     a token (GitHub ghp_/gho_/ghu_/ghs_/ghr_/github_pat_, AWS AKIA, Google
 #     AIza, Slack xox?-);
 #   * contains an ORCA output signature (the program banner or the normal
-#     termination line), whatever its extension.
+#     termination line), whatever its extension, unless it is a marked
+#     synthetic fixture or code covered by an orca: allowlist entry (below).
 # Fail closed: a blob that cannot be read is a rejection, and any git error
 # while listing files aborts with exit status 2.
 #
 # Allowlist: .precommit-allowlist at the repository root, one glob per line
 # (* also matches /), # comments allowed.
 #   <glob>        exempt from the name, extension and all content checks;
-#   orca:<glob>   exempt from the ORCA-signature check only (parsers, synthetic
-#                 test fixtures).
+#   orca:<glob>   exempt from the ORCA-signature check only; meant for parser
+#                 source code (.py, README, Dockerfile, ...). It does NOT apply
+#                 to text-log files (*.log *.txt *.out *.dat *.err *.stdout
+#                 *.stderr, case-insensitive): a real log copied into a fixture
+#                 directory must not pass because of its path.
+# Synthetic ORCA-style test logs are exempt from the ORCA-signature check only
+# when their FIRST line contains the marker SYNTHETIC-ORCA-FIXTURE. Key, token,
+# name and size checks still apply to them.
 # The size limit always applies. The allowlist that counts is the one being
 # committed: the staged copy in hook mode, HEAD's copy in --range mode (an
 # unstaged edit has no effect); a change to it is reported as a warning so
@@ -81,6 +88,8 @@ token_re="(${gh}[pousr]_[A-Za-z0-9]{36}|git""hub_pat_[A-Za-z0-9_]{20,}|AK""IA[0-
 sp='[[:space:]]+'
 orca_banner_re="\\*${sp}O${sp}R${sp}C${sp}A${sp}\\*"
 orca_end_re="OR""CA TERMINATED${sp}NORMALLY"
+fixture_marker="SYNTHETIC-ORCA-FIXTURE"
+first_line="$tmpdir/first_line"
 
 # --- allowlist -------------------------------------------------------------
 allow_all=()
@@ -136,6 +145,23 @@ content_has() {
     return "$rc"
 }
 
+# orca_exempt PATH LOWERCASE_BASENAME (blob already in $blob)
+# 0 = skip the ORCA-signature check for this blob
+orca_exempt() {
+    local path="$1" base="$2" rc=0
+    head -n 1 "$blob" > "$first_line" || die "cannot read the first line of a blob"
+    LC_ALL=C grep -aqF -e "$fixture_marker" "$first_line" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        return 0
+    elif [ "$rc" -gt 1 ]; then
+        die "grep failed while checking the fixture marker"
+    fi
+    case "$base" in
+        *.log|*.txt|*.out|*.dat|*.err|*.stdout|*.stderr) return 1 ;;
+    esac
+    matches_any "$path" ${allow_orca[@]+"${allow_orca[@]}"}
+}
+
 # check_entry NEW_MODE NEW_SHA PATH LABEL
 check_entry() {
     local nmode="$1" nsha="$2" path="$3" label="$4" size base
@@ -185,7 +211,7 @@ check_entry() {
         report "$label" "contains an access token (GitHub/AWS/Google/Slack pattern)"
         return 0
     fi
-    if ! matches_any "$path" ${allow_orca[@]+"${allow_orca[@]}"}; then
+    if ! orca_exempt "$path" "$base"; then
         if content_has "$orca_banner_re" || content_has "$orca_end_re"; then
             report "$label" "looks like ORCA output (banner or termination line); results belong in the private repository"
             return 0

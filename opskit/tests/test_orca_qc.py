@@ -374,5 +374,83 @@ class TestSegments(OrcaQcBase):
         self.assertEqual(rc, 0)
 
 
+class TestRound2(OrcaQcBase):
+    def test_earlier_segment_unconverged_fails(self):
+        rc, rep, _ = self.qc("job1_unconv_job2_sp.log")
+        self.assertEqual(rep["observations"]["evaluated_segment"], 2)
+        self.assertEqual(self.chk(rep, "other_segments_optimization")["status"], "fail")
+        self.assertIn("[1]", self.chk(rep, "other_segments_optimization")["detail"])
+        self.assertEqual(rep["verdict"], "fail")
+        self.assertEqual(rc, 1)
+
+    def test_earlier_segment_hard_imag_indeterminate(self):
+        rc, rep, _ = self.qc("job1_hardimag_job2_sp.log")
+        self.assertEqual(self.chk(rep, "other_segments_imaginary")["status"], "warn")
+        self.assertIn("segment 1: 1", self.chk(rep, "other_segments_imaginary")["detail"])
+        self.assertEqual(self.chk(rep, "other_segments_imaginary_verdict")["status"], "indeterminate")
+        self.assertEqual(rc, 3)
+
+    def test_explicit_segment_lists_other_problems_as_warn(self):
+        rc, rep, _ = self.qc("job1_unconv_job2_sp.log", "--segment", "2")
+        c = self.chk(rep, "other_segments")
+        self.assertEqual(c["status"], "warn")
+        self.assertIn("optimization not converged in segment(s) [1]", c["detail"])
+        self.assertIn("hard imaginary mode(s) in segment(s) [1]", c["detail"])
+        self.assertEqual(rc, 0)
+        rc, rep, _ = self.qc("job1_unconv_job2_sp.log", "--segment", "1", "--expect-imag", "0")
+        self.assertEqual(self.chk(rep, "optimization_converged")["status"], "fail")
+        self.assertEqual(rc, 1)
+
+    def test_unstable_then_stable_not_masked(self):
+        rc, rep, _ = self.qc("stab_restart_unstable_then_stable.log")
+        o = rep["observations"]
+        self.assertTrue(o["stability_any_unstable"])
+        self.assertEqual([e["conclusion"] for e in o["stability_events"]], ["unstable", "stable"])
+        self.assertEqual(o["stability"]["last_conclusion"], "stable")
+        c = self.chk(rep, "stability")
+        self.assertEqual(c["status"], "indeterminate")
+        self.assertIn("does not hide it", c["detail"])
+        self.assertEqual(rc, 3)
+        spec = write_json(os.path.join(self.tmp, "uw.json"), {
+            "spec_id": "S", "source_ref": "x", "imag_threshold_cm1": 10, "temperature_tol_K": 0.01,
+            "soft_negative_policy": "warn", "unstable_wavefunction_policy": "fail"})
+        rc, rep, _ = self.qc("stab_restart_unstable_then_stable.log", spec=spec)
+        self.assertEqual(rc, 1)
+
+    def test_stable_only_events(self):
+        rc, rep, _ = self.qc("dlpno_sp.log")
+        o = rep["observations"]
+        self.assertFalse(o["stability_any_unstable"])
+        self.assertEqual(len(o["stability_events"]), 1)
+        self.assertEqual(self.chk(rep, "stability")["status"], "pass")
+
+    def test_synthetic_marker_ignored_and_flagged(self):
+        with open(fx("soft_negative.log")) as fh:
+            self.assertTrue(fh.readline().startswith("# SYNTHETIC-ORCA-FIXTURE"))
+        rc, rep, _ = self.qc("soft_negative.log", "--expect-imag", "0")
+        self.assertTrue(rep["observations"]["synthetic_fixture"])
+        self.assertEqual(self.chk(rep, "synthetic_fixture")["status"], "warn")
+        self.assertEqual(rep["observations"]["n_segments"], 1)
+        self.assertEqual(rc, 0)
+        # without the marker the parse is identical apart from the flag
+        os.makedirs(os.path.join(self.tmp, "plainjob"))
+        plain = os.path.join(self.tmp, "plainjob", "plain.log")
+        with open(fx("soft_negative.log")) as src, open(plain, "w") as dst:
+            dst.writelines(src.readlines()[1:])
+        out = os.path.join(self.tmp, "plain.json")
+        rc2, _, _ = run_tool("orca_qc.py", "--log", plain, "--spec", self.spec, "--expect-imag", "0",
+                             "--out", out)
+        o2 = load_json(out)["observations"]
+        self.assertFalse(o2["synthetic_fixture"])
+        self.assertEqual(o2["frequency_classes"], rep["observations"]["frequency_classes"])
+        self.assertEqual(rc2, 0)
+
+    def test_all_fixtures_carry_marker(self):
+        import glob
+        for f in glob.glob(os.path.join(FIXTURES, "*.log")):
+            with open(f) as fh:
+                self.assertEqual(fh.readline(), "# SYNTHETIC-ORCA-FIXTURE (not real ORCA output)\n", f)
+
+
 if __name__ == "__main__":
     unittest.main()

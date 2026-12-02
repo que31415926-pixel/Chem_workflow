@@ -7,8 +7,10 @@
 # Tracked templates with placeholder values only (no real account data).
 v2/examples/*.example.json
 
-# ORCA log parsers and their synthetic test logs mention the ORCA banner or the
-# normal-termination line; they are code and fake fixtures, not results.
+# ORCA log parsers (source code only) mention the ORCA banner or the
+# normal-termination line. orca: entries never apply to text logs
+# (*.log *.txt *.out *.dat *.err *.stdout *.stderr): a synthetic ORCA-style log
+# must carry SYNTHETIC-ORCA-FIXTURE on its first line instead.
 orca:chemflow/qm.py
 orca:v2/vendor/chemflow-v1/chemflow/qm.py
 orca:v2/chemflow2/worker.py
@@ -19,4 +21,3 @@ orca:v2/tests/test_*.py
 orca:opskit/*.py
 orca:opskit/README.md
 orca:opskit/examples/*
-orca:opskit/tests/*

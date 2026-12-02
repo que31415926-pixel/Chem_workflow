@@ -288,5 +288,18 @@ class TestDeviations(unittest.TestCase):
         self.assertFalse(os.path.exists(self.chain))
 
 
+    def test_json_unknown_fields_rejected(self):
+        rc, so, se = run_tool("deviations.py", "add", "--file", self.reg, "--json", json.dumps({
+            "stage": "K9", "tier": "A", "rule_ref": "r", "change": "x", "quantified_impact": "0",
+            "science_changed": False, "decided_by": "claude", "orig_ts": "2026-01-01T00:00:00Z",
+            "source": {"path": "p", "lines": "1-2"}}))
+        self.assertEqual(rc, 2)
+        self.assertIn("orig_ts", se)
+        self.assertIn("source", se)
+        self.assertIn("supported fields", se)
+        self.assertIn("legacy_id", se)
+        self.assertFalse(os.path.exists(self.reg) and os.path.getsize(self.reg))
+
+
 if __name__ == "__main__":
     unittest.main()

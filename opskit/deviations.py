@@ -357,6 +357,12 @@ def build_new_entry(args):
         for k in ("id", "ts_utc"):
             if k in data:
                 raise InputError("%s is assigned automatically; remove it from --json" % k)
+        supported = [k for k in FIELDS if k not in ("id", "ts_utc")] + OPTIONAL_FIELDS
+        unknown = sorted(k for k in data if k not in supported)
+        if unknown:
+            # never drop data silently: the register is append-only
+            raise InputError("unknown field(s) in --json: %s; supported fields: %s"
+                             % (", ".join(unknown), ", ".join(supported)))
         data.setdefault("status", "proposed")
         data.setdefault("supersedes", [])
         if isinstance(data.get("supersedes"), str):

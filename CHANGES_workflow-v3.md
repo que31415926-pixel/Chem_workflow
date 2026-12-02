@@ -33,15 +33,16 @@ Four changes taken from the code audit (`repo_audit`, items B1, B6, B7, C-vii, C
   - `*.out`, `*.gbw` and `*.tgz`, compared case-insensitively (`.OUT` and `.Gbw` are caught);
   - file names containing `ledger`, `settlement`, `budget-policy`, `account-proof` or `cloud.json`;
   - content containing any of the following: a PEM or PGP private-key block header (including `... PRIVATE KEY BLOCK`), a JSON private-key field, a GitHub token (`ghp_` and the other `gh?_` prefixes, `github_pat_`), an AWS `AKIA` key, a Google `AIza` key or a Slack `xox?-` token;
-  - **any file with an ORCA output signature** (the program banner or the normal-termination line), whatever its extension. Renaming a log to `.log` or `.txt` no longer gets it through.
+  - **any file with an ORCA output signature** (the program banner or the normal-termination line), whatever its extension. Renaming a log to `.log` or `.txt` no longer gets it through, and neither does putting it in a fixture directory.
+  - **Synthetic test logs** are exempt from this one check only when their **first line** contains the marker `SYNTHETIC-ORCA-FIXTURE`. They still get the key, token, name and size checks. The exemption follows content, not path, so a real log copied into `opskit/tests/fixtures/` is still rejected (second-round review C-3).
 
   All of these patterns are built by joining string pieces, so the script, its tests and this document do not trigger them.
 - **`.precommit-allowlist`**: one glob per line (`*` also matches `/`).
   - `<glob>` skips the name, extension and all content checks.
-  - `orca:<glob>` skips only the ORCA-signature check. It is used for parsers and synthetic fixtures, which still get the key and token checks.
+  - `orca:<glob>` skips only the ORCA-signature check. It is meant for parser **source code** (`.py`, README, Dockerfile), which still gets the key and token checks. It never applies to text logs (`*.log *.txt *.out *.dat *.err *.stdout *.stderr`, case-insensitive). A log can be exempted only by the fixture marker.
   - The size limit always applies.
   - The copy that counts is the one being committed: the staged copy in hook mode, HEAD's copy in range mode. An unstaged edit has no effect. Any change to the allowlist prints a WARNING, so reviewers see it.
-  - The repository ships entries for `v2/examples/*.example.json` and `orca:` entries for the existing ORCA parsers and test logs: `chemflow/qm.py`, the vendored `qm.py`, `v2/chemflow2/worker.py`, the Dockerfile self-check, `check_toolchain.py`, the test files, and the `opskit` parser and fixtures.
+  - The repository ships entries for `v2/examples/*.example.json` and `orca:` entries for the existing ORCA parser code only: `chemflow/qm.py`, the vendored `qm.py`, `v2/chemflow2/worker.py`, the Dockerfile self-check, `check_toolchain.py`, the test `.py` files, and opskit's `*.py`, README and examples. The path entry for `opskit/tests/*` was removed; the opskit fixture logs carry the marker instead.
 - **`tools/install_precommit.sh [--force]`**
   - Works from any subdirectory. It changes to the top level and resolves `git rev-parse --git-path hooks` to an absolute path. Before this fix, running it from a subdirectory installed the hook outside the repository.
   - Stops with an explanation if `core.hooksPath` is set.
@@ -56,14 +57,16 @@ Four changes taken from the code audit (`repo_audit`, items B1, B6, B7, C-vii, C
 **Impact and migration.** No runtime code changed.
 - Each clone installs the hook once with `bash tools/install_precommit.sh`.
 - Real results belong in `runs/`, in `private/` or in the private results repository.
-- For a false positive you have reviewed, add an allowlist entry with a comment (`orca:` if only the ORCA check is wrong).
+- For a false positive you have reviewed, add an allowlist entry with a comment (`orca:` if only the ORCA check is wrong and the file is code). For a hand-written ORCA-style test log, put `SYNTHETIC-ORCA-FIXTURE` on its first line. Never put a real ORCA log in this repository; real fixtures belong in the private repository.
 - Bootstrapping: the allowlist entries take effect from the commit that contains them. If your clone ran a guard before this change, the first commit of these files may need to include the allowlist itself.
 - `git commit --no-verify` skips only the local hook. CI still runs.
 
-**Tests.** `tests/test_precommit_guard.py` (root suite, 37 tests). Each test sets up a temporary git repository, installs the hook and runs real `git commit`s, or runs the guard with `--range`. The tests cover:
+**Tests.** `tests/test_precommit_guard.py` (root suite, 42 tests). Each test sets up a temporary git repository, installs the hook and runs real `git commit`s, or runs the guard with `--range`. The tests cover:
 - the size limit, the extension check (case-insensitive) and the sensitive file names;
 - PEM, PGP, JSON private-key fields and GitHub tokens (`ghp_`, `github_pat_`); a bare token prefix in prose passes;
-- ORCA banner and termination-line detection under other extensions, and the `orca:` allowlist, which still enforces the key checks;
+- ORCA banner and termination-line detection under other extensions;
+- the `orca:` allowlist covers code but never `.log`/`.TXT`/`.dat`, and still enforces the key checks;
+- the fixture marker: an unmarked realistic log under `opskit/tests/fixtures/` is rejected even with the old path entry; a marked one passes; a marker that is not on the first line does not count; a marked file still gets the key, token, extension and size checks;
 - awkward names: `0:key.txt` and a 60 MB `1:big.bin`; names with spaces, colons, CJK characters and newlines; a glob-like name `a?` next to a symlink `a1`;
 - a symlink-to-file type change (T);
 - an unreadable blob (fail closed);
@@ -71,7 +74,7 @@ Four changes taken from the code audit (`repo_audit`, items B1, B6, B7, C-vii, C
 - deleting a flagged file is allowed;
 - the installer: a foreign hook, a subdirectory install, `core.hooksPath`;
 - the wrapper when the guard is missing;
-- range mode: a clean range passes; a secret added and removed inside the range is caught; size and name checks; HEAD's allowlist with its warning; a zero base; a bad revision gives exit status 2;
+- range mode: a clean range passes; a secret added and removed inside the range is caught; size and name checks; HEAD's allowlist with its warning; an unmarked log rejected and the marked version accepted; a zero base; a bad revision gives exit status 2;
 - the ignore rules; the current tree passes its own guard; the workflow is read-only and calls the guard.
 
 **Not done here (still open from D6).**

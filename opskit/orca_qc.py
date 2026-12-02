@@ -168,6 +168,8 @@ def find_log(jobdir):
 
 FLOAT = r"[-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?"
 
+# first line of the repository's synthetic test fixtures; never part of real output
+SYNTHETIC_MARKER = "# SYNTHETIC-ORCA-FIXTURE"
 RE_ECHO = re.compile(r"^\s*\|\s*\d+>")                 # input echo "|  12> ..."
 RE_NEWJOB = re.compile(r"\$new_job\b", re.I)
 RE_JOBNUM = re.compile(r"\${3,}\s*JOB\s+NUMBER\s+(\d+)", re.I)
@@ -221,7 +223,7 @@ def parse_segments(path):
     """Split the output into job segments and parse each one."""
     segs = [new_segment(1, 1, "start")]
     meta = {"engine_version": None, "n_lines": 0, "input_new_job_echo_count": 0,
-            "n_banners": 0, "multiplicity_last_seen": None}
+            "n_banners": 0, "multiplicity_last_seen": None, "synthetic_fixture": False}
     in_vib = False
     vib_cur = None
 
@@ -237,6 +239,9 @@ def parse_segments(path):
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
         for lineno, line in enumerate(fh, 1):
             meta["n_lines"] = lineno
+            if line.startswith(SYNTHETIC_MARKER):
+                meta["synthetic_fixture"] = True
+                continue
             if RE_ECHO.match(line):
                 # count $new_job only in the first segment's echo, in case the
                 # input is echoed again at the start of later jobs
@@ -367,7 +372,7 @@ def parse_segments(path):
                 seg["s2"] = float(m.group(1))
                 seg["has_content"] = True
             if RE_STAB.search(line):
-                seg["stab_lines"].append(line.strip())
+                seg["stab_lines"].append((lineno, line.strip()))
                 seg["has_content"] = True
             if RE_IRC.search(line):
                 seg["irc_path_summary"] = True
@@ -403,9 +408,14 @@ def finish_segment(seg, meta):
         "multiplicity": seg["multiplicity"],
         "multiplicity_source": "segment" if seg["multiplicity"] is not None else None,
         "stability": classify_stability(seg["stab_lines"]),
+        "stability_any_unstable": None,
+        "stability_events": [],
         "irc_path_summary": seg["irc_path_summary"],
         "dlpno": None,
     }
+    if obs["stability"] is not None:
+        obs["stability_any_unstable"] = obs["stability"]["any_unstable"]
+        obs["stability_events"] = obs["stability"]["events"]
     if obs["multiplicity"] is None and meta["multiplicity_last_seen"] is not None:
         obs["multiplicity"] = meta["multiplicity_last_seen"]
         obs["multiplicity_source"] = "earlier segment"
@@ -442,7 +452,10 @@ def parse_log(path, segment=None):
         "n_opt_blocks": s["optimization"]["n_blocks"], "opt_converged": s["optimization"]["converged"],
         "has_frequencies": bool(s["vib_blocks"]), "has_thermochemistry": s["thermochemistry"] is not None,
         "has_dlpno": bool(s["dlpno"]), "final_single_point_energy_Eh": s["final_single_point_energy_Eh"],
+        "negative_freqs_cm1": [v for v in s["vib_blocks"][-1] if v < 0] if s["vib_blocks"] else [],
     } for s in segs]
+    obs["segment_explicit"] = not (segment is None or segment == -1)
+    obs["synthetic_fixture"] = meta["synthetic_fixture"]
     last = segs[-1]
     obs["file_termination"] = {
         "last_segment_normal": last["normal_termination"],
@@ -457,25 +470,42 @@ def parse_log(path, segment=None):
 
 
 def classify_stability(lines):
-    """Conclusion of the last stability-analysis statement, if any.
+    """All stability-analysis conclusions of a segment.
 
-    Returns None when no stability analysis was printed; otherwise
-    conclusion is "stable", "unstable" or "unrecognized".
+    `lines` is a list of (lineno, text). Returns None when no stability
+    analysis was printed. Otherwise: events (every recognised conclusion, in
+    order), first/last conclusion, any_unstable, and `conclusion`, which is
+    "unstable" if ANY event was unstable (with StabRestartUHFifUnstable a
+    later "stable" follows the restart and must not hide it), else "stable",
+    else "unrecognized".
     """
     if not lines:
         return None
-    verdict = None
-    for line in lines:
+    events = []
+    for lineno, line in lines:
+        verdict = None
         m = RE_STAB_EXACT.search(line)
         if m:
             verdict = m.group(1).lower()
-            continue
-        low = line.lower()
-        if re.search(r"\bnot\s+stable\b|\bunstable\b|instabilit", low):
-            verdict = "unstable"
-        elif re.search(r"\bstable\b", low):
-            verdict = "stable"
-    return {"conclusion": verdict or "unrecognized", "last_line": lines[-1][:200]}
+        else:
+            low = line.lower()
+            if re.search(r"\bnot\s+stable\b|\bunstable\b|instabilit", low):
+                verdict = "unstable"
+            elif re.search(r"\bstable\b", low):
+                verdict = "stable"
+        if verdict:
+            events.append({"line": lineno, "conclusion": verdict, "text": line[:200]})
+    any_unstable = any(e["conclusion"] == "unstable" for e in events)
+    if any_unstable:
+        concl = "unstable"
+    elif events:
+        concl = "stable"
+    else:
+        concl = "unrecognized"
+    return {"conclusion": concl, "any_unstable": any_unstable, "events": events,
+            "first_conclusion": events[0]["conclusion"] if events else None,
+            "last_conclusion": events[-1]["conclusion"] if events else None,
+            "last_line": lines[-1][1][:200]}
 
 
 def classify_frequencies(values, threshold):
@@ -534,6 +564,38 @@ def run_checks(obs, spec, expect_imag, expect_imag_from_cli, expect_T, expect_T_
                             "%d job segments detected (boundaries: %s); evaluated segment %d only"
                             % (obs["n_segments"], ", ".join(s["boundary"] for s in obs["segments"]),
                                obs["evaluated_segment"])))
+    # ---- other segments: problems there must not disappear behind the evaluated one
+    others = [sg for sg in obs["segments"] if sg["index"] != obs["evaluated_segment"]]
+    unconv = [sg["index"] for sg in others
+              if sg["opt_converged"] is False or (sg["n_opt_blocks"] and sg["opt_converged"] is None)]
+    hard = [(sg["index"], sg["n_hard_imaginary"]) for sg in others if sg.get("n_hard_imaginary")]
+    if obs["segment_explicit"]:
+        bits = []
+        if unconv:
+            bits.append("optimization not converged in segment(s) %s" % unconv)
+        if hard:
+            bits.append("hard imaginary mode(s) in segment(s) %s" % [i for i, _ in hard])
+        if bits:
+            checks.append(check("other_segments", "warn",
+                                "--segment %d evaluated only; other segments: %s"
+                                % (obs["evaluated_segment"], "; ".join(bits))))
+    else:
+        if unconv:
+            checks.append(check("other_segments_optimization", "fail",
+                                "optimization not converged in earlier segment(s) %s" % unconv, True))
+        if hard:
+            desc = ", ".join("segment %d: %d" % h for h in hard)
+            checks.append(check("other_segments_imaginary", "warn",
+                                "hard imaginary mode(s) in earlier segment(s): %s" % desc))
+            checks.append(check("other_segments_imaginary_verdict", "indeterminate",
+                                "earlier segment(s) %s have hard imaginary modes and no expectation applies "
+                                "to them; evaluate them with --segment N --expect-imag K"
+                                % [i for i, _ in hard], True))
+
+    if obs.get("synthetic_fixture"):
+        checks.append(check("synthetic_fixture", "warn",
+                            "log starts with the SYNTHETIC-ORCA-FIXTURE marker: test data, not real output"))
+
     declared = obs["input_new_job_echo_count"] + 1 if obs["input_new_job_echo_count"] else None
     if declared and obs["n_segments"] < declared:
         checks.append(check("segmentation", "indeterminate",
@@ -663,12 +725,19 @@ def run_checks(obs, spec, expect_imag, expect_imag_from_cli, expect_T, expect_T_
     if st is not None:
         concl = st["conclusion"]
         if concl == "stable":
-            checks.append(check("stability", "pass", "stable (%s)" % st["last_line"]))
+            checks.append(check("stability", "pass", "%d stability conclusion(s), all stable" % len(st["events"])))
         else:
             pol = spec.get("unstable_wavefunction_policy") or DEFAULT_UNSTABLE_POLICY
+            if st["any_unstable"]:
+                where = ", ".join("line %d" % e["line"] for e in st["events"] if e["conclusion"] == "unstable")
+                desc = "UNSTABLE at %s; last conclusion %s" % (where, st["last_conclusion"])
+                if st["last_conclusion"] == "stable":
+                    desc += " (a later 'stable', e.g. after StabRestartUHFifUnstable, does not hide it)"
+            else:
+                desc = "stability analysis printed but no conclusion recognised (%s)" % st["last_line"]
             checks.append(check("stability", POLICY_STATUS[pol],
-                                "conclusion=%s (%s); unstable_wavefunction_policy=%s%s"
-                                % (concl, st["last_line"], pol,
+                                "%s; unstable_wavefunction_policy=%s%s"
+                                % (desc, pol,
                                    "" if spec.get("unstable_wavefunction_policy") else " (conservative default)"),
                                 required=pol != "warn"))
 
@@ -737,6 +806,8 @@ def build_report(log_path, spec_path, expect_imag_cli, expect_T_cli, segment=Non
     log_sha = sha256_file(log_path)
     obs = parse_log(log_path, segment)
     st1 = os.stat(log_path)
+    for sg in obs["segments"]:
+        sg["n_hard_imaginary"] = sum(1 for v in sg["negative_freqs_cm1"] if v <= -spec["imag_threshold_cm1"])
     if obs["frequencies"]:
         obs["frequency_classes"] = classify_frequencies(obs["frequencies"]["values_cm1"],
                                                         spec["imag_threshold_cm1"])

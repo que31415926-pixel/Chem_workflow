@@ -41,7 +41,7 @@ JOBDIR 模式只在目录第一层找 `*.out` 和 `*.log`，只接受带 ORCA �
 | `temperature_tol_K` | 是 | 温度核对容差 |
 | `soft_negative_policy` | 是 | `warn` / `indeterminate` / `fail`，**没有默认值**。存在软负频时该项检查取这个状态，决定 verdict。U11 未决期间用 `indeterminate`：含软负频的物种 verdict 为 indeterminate（退出码 3），不会被当作干净结果送进下游 |
 | `expected_imag_count` | 否 | 期望的硬虚频个数（极小点 0，TS 1）。也可以用 `--expect-imag`；两者都给且不一致时退出码 2 |
-| `unstable_wavefunction_policy` | 否 | `warn` / `indeterminate` / `fail`。稳定性分析结论为 unstable 或无法识别时的处理；不给时按 `indeterminate`（保守判定，不是科学阈值） |
+| `unstable_wavefunction_policy` | 否 | `warn` / `indeterminate` / `fail`。评估段内**出现过任何一次** unstable，或稳定性分析无法识别时的处理；不给时按 `indeterminate`（保守判定，不是科学阈值） |
 | `s2_max_deviation` | 否 | 给了才判：\|⟨S²⟩ − S(S+1)\| 的上限；S 取 spec 的 `multiplicity`，没有则取日志里的多重度 |
 | `multiplicity` | 否 | 给了才判：日志多重度必须等于它 |
 | `t1_max` | 否 | T1 上限 |
@@ -51,8 +51,14 @@ JOBDIR 模式只在目录第一层找 `*.out` 和 `*.log`，只接受带 ORCA �
 
 **解析内容**（只读，流式读取）包括：程序版本；`ORCA TERMINATED NORMALLY` 与错误终止（`error termination`、`aborting`）；优化收敛（规则见下）；最后一个 `FINAL SINGLE POINT ENERGY`；最后一个 `VIBRATIONAL FREQUENCIES` 块（含缩放因子），按 spec 分类为 hard/soft/零/正；最后一个热化学块里的 Temperature、Pressure、G-E(el) 和 Final Gibbs free energy；T1 diagnostic；⟨S²⟩ 与多重度；稳定性分析结论（优先匹配 `Stability Analysis indicates a(n) STABLE/UNSTABLE`，"not stable" 判为 unstable，识别不了记为 unrecognized）；是否出现 `IRC PATH SUMMARY`；DLPNO 分量 E(0)、E(CORR)(corrected)、Triples Correction (T)、E(CCSD(T))。输入回显行（`|  12> ...`）不参与解析。
 
+**稳定性**：评估段内的每一条稳定性结论都记进 `observations.stability_events`（行号、结论、原文），`stability_any_unstable` 表示是否出现过 UNSTABLE。用 `StabRestartUHFifUnstable true` 时，ORCA 发现 RKS 不稳定后会以 UKS 重算并再分析一次，最后一条通常是 stable；本工具**不让最后的 stable 掩盖之前的 unstable**：只要出现过一次，就按 `unstable_wavefunction_policy` 判定，`stability.first_conclusion` / `last_conclusion` 也一并给出。需要据“RKS 不稳定”触发换 UKS 之类规则的流程，应读 `stability_any_unstable`，而不是看 verdict。
+
+**合成夹具标记**：以 `# SYNTHETIC-ORCA-FIXTURE` 开头的行被解析器忽略（真实 ORCA 输出不会以它开头），并在 `observations.synthetic_fixture` 记 true、加一条 warn。仓库里所有合成夹具第一行都是 `# SYNTHETIC-ORCA-FIXTURE (not real ORCA output)`；pre-commit guard 只对带这个标记的文件豁免 ORCA 签名检查，真实日志不得放进夹具目录。
+
 **多作业分段**：一个输出里可能有多个作业（`$new_job`）或被追加的重跑。工具在以下标记处切段：`$$$$ JOB NUMBER n $$$$` 行、单独一行的 `$new_job`、第二个及以后的 ORCA 横幅（追加的重跑）。还没有任何内容的段遇到标记时只改标签，不新开段。
-- 默认只评估最后一段（`--segment N` 可指定），能量、频率、热化学、T1、DLPNO 分量全部取自同一段；遇到新的 `E(0)` 时整组 DLPNO 分量和 T1 清空重来，不会把前一组的 (T) 配到后一组上。
+- 默认取最后一段的数值（`--segment N` 可指定），能量、频率、热化学、T1、DLPNO 分量全部取自同一段；遇到新的 `E(0)` 时整组 DLPNO 分量和 T1 清空重来，不会把前一组的 (T) 配到后一组上。
+- **较早段的问题不会被最后一段掩盖**（默认模式）：任何较早段的优化未收敛（有优化块却没有收敛语句，或出现优化未收敛语句）→ `other_segments_optimization` fail；任何较早段的最后一个频率块里有硬虚频 → 一条 warn 写明段号和个数，外加 `other_segments_imaginary_verdict` indeterminate（期望个数只作用于被评估的段，较早段要单独用 `--segment N --expect-imag K` 评估）。例如 `! Opt Freq` 未收敛、再接 `$new_job` 单点，结果是 fail 而不是 pass。
+- 给了 `--segment N` 时只评估该段，其他段的优化未收敛和硬虚频列在 `other_segments` warn 里，不影响 verdict。
 - 终止检查看整个文件：任何一段出现错误终止，或最后一段缺 `ORCA TERMINATED NORMALLY`，都判 fail。
 - 检测到多段时加一条 `multi_segment` warn；`observations.segments` 列出每段的摘要。
 - 输入回显里声明了 k 个 `$new_job`、却只识别出不到 k+1 段时，记 `segmentation` indeterminate：说明分段标记没认出来，不能确定数值属于哪个作业。
@@ -146,7 +152,7 @@ cron 本身不挂在终端上，所以不需要 nohup。但一定要把输出重
  "science_changed": false, "decided_by": "claude", "status": "proposed", "supersedes": []}
 ```
 
-可选字段（有值时存在必需字段之后，并在 effective 视图中显示）：`direction`（影响方向，自由文本）、`first_result_seen_at`（首次看到受影响结果的 UTC 时间，`YYYY-MM-DDTHH:MM:SSZ`，用来区分“看结果之前/之后”定的偏差）、`legacy_id`（保留历史编号，如 `DR-K4-01`，不得重复）、`source_ref`（决定记录在哪里）。命令行对应 `--direction`、`--first-result-seen-at`、`--legacy-id`、`--source-ref`。
+可选字段（有值时存在必需字段之后，并在 effective 视图中显示）：`direction`（影响方向，自由文本）、`first_result_seen_at`（首次看到受影响结果的 UTC 时间，`YYYY-MM-DDTHH:MM:SSZ`，用来区分“看结果之前/之后”定的偏差）、`legacy_id`（保留历史编号，如 `DR-K4-01`，不得重复）、`source_ref`（决定记录在哪里）。命令行对应 `--direction`、`--first-result-seen-at`、`--legacy-id`、`--source-ref`。`add --json` 只接受上述必需字段（除自动生成的 `id`、`ts_utc`）和这四个可选字段；出现任何其他字段（例如 `orig_ts`、`source`）都会以退出码 2 拒绝，并列出支持的字段名，不会静默丢弃。
 
 ```bash
 # 追加：id（DR-<stage>-NNNN，按 stage 递增）和 ts_utc 自动生成；status 默认 proposed
@@ -214,19 +220,20 @@ cd opskit && python3 -m unittest discover -s tests
 ```
 
 - `tests/fixtures/` 下的 ORCA 日志全部是**自己写的合成片段**，不含任何真实分子或数据。
-- 夹具的扩展名用 `.log` 而不是 `.out`，因为仓库的 pre-commit guard 会拒绝提交 `*.out`。测试中需要 `.out` 的场景会在临时目录里现场生成。
+- 夹具的扩展名用 `.log` 而不是 `.out`，因为仓库的 pre-commit guard 会拒绝提交 `*.out`。测试中需要 `.out` 的场景会在临时目录里现场生成。每个夹具第一行是 `# SYNTHETIC-ORCA-FIXTURE (not real ORCA output)`，有测试检查这一点。
 - 覆盖的场景：
   - 先 CONVERGED、后出现小写 did not converge，判为未收敛（分属两个块、同一块内各测一次）；
   - ScanTS 式日志（中间某个扫描步未收敛，最后的 TS 优化收敛），判为收敛；
   - −5.2 cm⁻¹ 加阈值 10，单列为 soft_negative，hard 为 0；`soft_negative_policy` 三种取值分别给出 pass/indeterminate/fail；
   - 有硬虚频但没声明期望个数判为 indeterminate；`expected_imag_count` 与 `--expect-imag` 冲突时退出码 2；
   - 两作业输出只取最后一段（前一段的 (T)、T1 不会串过来）；追加的重跑出现错误终止判 fail；回显声明了多作业却认不出分段时判 indeterminate；IRC 的 “did not converge” 不算优化事件；
-  - 不稳定波函数（含 “not stable” 措辞）按 `unstable_wavefunction_policy` 处理；⟨S²⟩ 偏差和多重度给了才判；
+  - 不稳定波函数（含 “not stable” 措辞）按 `unstable_wavefunction_policy` 处理；先 UNSTABLE 后 stable（重启 UHF）不被掩盖；⟨S²⟩ 偏差和多重度给了才判；
+  - 较早段优化未收敛 → fail，较早段硬虚频 → indeterminate，`--segment N` 时其他段问题只列 warn；合成标记行被忽略；
   - −250 cm⁻¹ 判为 hard；
   - T 不符判为 fail；
   - spec 缺字段，退出码 2；
   - lane_status 的 done/failed/stale/overdue/heartbeat 递增、只读验证（扫描前后目录快照一致）、重试覆盖旧标志、不可读目录记 unreadable 而不崩溃；
-  - deviations 的篡改检测、tier 规则（含“提案 + 批准”绕过 tier C 和级联撤销）、science_changed 只能是 tier C、批准不降档、可选字段、外部锚点（`--expect-head` / `--min-entries` 发现同步截断）、effective 视图；
+  - deviations 的 `--json` 未知字段被拒、篡改检测、tier 规则（含“提案 + 批准”绕过 tier C 和级联撤销）、science_changed 只能是 tier C、批准不降档、可选字段、外部锚点（`--expect-head` / `--min-entries` 发现同步截断）、effective 视图；
   - constraints 扫描命中与不命中、UTF-16 BOM、跳过文件时退出码 4、符号链接和 FIFO 不卡死。
 
 ## 目录

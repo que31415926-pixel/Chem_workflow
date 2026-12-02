@@ -17,7 +17,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 GUARD = REPO / "tools" / "precommit_guard.sh"
 INSTALLER = REPO / "tools" / "install_precommit.sh"
-WORKFLOW = REPO / ".github" / "workflows" / "leak-guard.yml"
+WORKFLOW = REPO / "tools" / "ci" / "leak-guard.yml"
 
 DASHES = "-" * 5
 PEM_HEADER = DASHES + "BEGIN " + "RSA PRIVATE KEY" + DASHES

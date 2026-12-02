@@ -48,7 +48,7 @@ Four changes taken from the code audit (`repo_audit`, items B1, B6, B7, C-vii, C
   - Stops with an explanation if `core.hooksPath` is set.
   - Without `--force`, it will not overwrite a hook it did not write; with `--force`, it keeps the old hook as `pre-commit.bak`.
   - The installed wrapper runs the guard from the working tree. On a branch that has no guard, it refuses the commit and tells you to use `--no-verify` after checking the staged files by hand.
-- **`.github/workflows/leak-guard.yml`** runs on `pull_request` and `push`.
+- **`tools/ci/leak-guard.yml`** (a GitHub Actions workflow, shipped outside `.github/workflows/` because pushing workflow files needs a token with the `workflow` scope). A repository admin enables it by copying it to `.github/workflows/leak-guard.yml` (for example with GitHub's web editor). Once enabled it runs on `pull_request` and `push`.
   - It is read-only (`permissions: contents: read`, `persist-credentials: false`) and uses no secrets.
   - It checks out the full history (`fetch-depth: 0`) and runs `tools/precommit_guard.sh --range base..head`.
   - For a PR, base is the PR's base sha and head is the test merge commit. For a push, base is `before`; for a new branch or a force-push, it falls back to the merge-base with the default branch.

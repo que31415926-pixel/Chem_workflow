@@ -13,10 +13,15 @@ Conventions
 * Henry volatility H = P(H2) / [H2] in bar L mol-1; larger H means a more
   volatile (less soluble) gas.
 * Reaction standard states: solutes 1 M, H2 either 1 M (aq) or 1 bar (g).
-  ``deltaG_standard`` selects the convention; the default is "H2(aq,1M)".
-  For "H2(g,1bar)" the aq standard free energy is obtained as
-  dG(aq) = dG(g) + RT ln H, because mu(aq) = mu(g) + RT ln H at phase
-  equilibrium with P = H [H2].
+  Every reaction must declare ``deltaG_standard`` explicitly; there is no
+  default (workflow-v3: the former silent default "H2(aq,1M)" changes K by
+  a factor H, about three orders of magnitude for H2, when the free energy
+  actually refers to gaseous H2). For "H2(g,1bar)" the aq standard free
+  energy is obtained as dG(aq) = dG(g) + RT ln H, because
+  mu(aq) = mu(g) + RT ln H at phase equilibrium with P = H [H2].
+* The borane charge must be given explicitly, either as ``borane_M`` or as
+  ``borane_equivalents`` (relative to the summed arene groups); there is no
+  default of 1.0 equivalent.
 * One H2 is produced per aryl boronate formed. Reactions share one borane
   inventory and one H2 pool. Reactions that form regioisomers of the same
   arene must declare the same ``arene_group``; that group then shares one
@@ -35,6 +40,12 @@ from scipy.optimize import brentq
 R_BAR_L = 0.0831446261815324
 R_J = 8.31446261815324
 STANDARDS = ("H2(aq,1M)", "H2(g,1bar)")
+STANDARD_MEANINGS = (
+    '"H2(g,1bar)": deltaG_kJ_per_mol refers to H2 as an ideal gas at 1 bar '
+    '(solutes at 1 M); the solver converts it with RT ln H',
+    '"H2(aq,1M)": deltaG_kJ_per_mol refers to dissolved H2 at 1 mol/L '
+    '(all species at 1 M); used as given',
+)
 SWEEP_FIELDS = (
     "temperature_K",
     "liquid_volume_L",
@@ -87,9 +98,18 @@ def _reaction_thermo(reaction, temperature_K, h):
     if "id" not in reaction:
         raise ValueError("each reaction needs an id")
     dg_ref = _number(reaction["deltaG_kJ_per_mol"], f"{reaction['id']}.deltaG_kJ_per_mol")
-    standard = reaction.get("deltaG_standard", "H2(aq,1M)")
+    if "deltaG_standard" not in reaction:
+        raise ValueError(
+            f"{reaction['id']}.deltaG_standard is required (no default); choose "
+            + "; or ".join(STANDARD_MEANINGS)
+            + ". The two conventions differ by a factor H in K."
+        )
+    standard = reaction["deltaG_standard"]
     if standard not in STANDARDS:
-        raise ValueError(f"{reaction['id']}.deltaG_standard must be one of {STANDARDS}")
+        raise ValueError(
+            f"{reaction['id']}.deltaG_standard must be one of {STANDARDS}: "
+            + "; ".join(STANDARD_MEANINGS)
+        )
     t_ref = _number(
         reaction.get("deltaG_reference_temperature_K", temperature_K),
         f"{reaction['id']}.deltaG_reference_temperature_K",
@@ -318,9 +338,15 @@ def _core(recipe):
         if "borane_equivalents" in recipe:
             raise ValueError("give either borane_M or borane_equivalents, not both")
         borane = _number(recipe["borane_M"], "borane_M", nonnegative=True)
-    else:
-        equivalents = _number(recipe.get("borane_equivalents", 1.0), "borane_equivalents", nonnegative=True)
+    elif "borane_equivalents" in recipe:
+        equivalents = _number(recipe["borane_equivalents"], "borane_equivalents", nonnegative=True)
         borane = equivalents * float(group_total.sum())
+    else:
+        raise ValueError(
+            "the borane charge is required (no default): give borane_M (initial "
+            "HBpin concentration, mol/L of liquid) or borane_equivalents (HBpin "
+            "per summed arene_M of all arene groups)"
+        )
 
     if borane <= 0.0:
         extents = np.zeros(len(reactions))
@@ -356,7 +382,7 @@ def _core(recipe):
                 "product_M": float(extents[i]),
                 "conversion": float(extents[i] / group_total[g]),
                 "deltaG_kJ_per_mol_at_T": float(dgs[i]),
-                "deltaG_standard": reaction.get("deltaG_standard", "H2(aq,1M)"),
+                "deltaG_standard": reaction["deltaG_standard"],
                 "K": float(ks[i]),
             }
         )

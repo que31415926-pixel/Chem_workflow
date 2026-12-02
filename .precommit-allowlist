@@ -1,0 +1,23 @@
+# Exemptions for tools/precommit_guard.sh. One glob per line (* also matches /).
+#   <glob>        skip the name, extension and all content checks
+#   orca:<glob>   skip only the ORCA-output signature check
+# The 50 MB size limit always applies. Add an entry only for a reviewed false
+# positive, with a comment. Changes show up as a warning in the hook and in CI.
+
+# Tracked templates with placeholder values only (no real account data).
+v2/examples/*.example.json
+
+# ORCA log parsers (source code only) mention the ORCA banner or the
+# normal-termination line. orca: entries never apply to text logs
+# (*.log *.txt *.out *.dat *.err *.stdout *.stderr): a synthetic ORCA-style log
+# must carry SYNTHETIC-ORCA-FIXTURE on its first line instead.
+orca:chemflow/qm.py
+orca:v2/vendor/chemflow-v1/chemflow/qm.py
+orca:v2/chemflow2/worker.py
+orca:v2/deploy/byol.Dockerfile
+orca:tools/toolchain/check_toolchain.py
+orca:tests/test_workflow.py
+orca:v2/tests/test_*.py
+orca:opskit/*.py
+orca:opskit/README.md
+orca:opskit/examples/*

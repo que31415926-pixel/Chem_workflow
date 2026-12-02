@@ -1,0 +1,9 @@
+{
+  "step_dir_regex": "^\\d{2,}_",
+  "flags": {"start": "START", "end": "END", "done": "DONE", "failed": "FAILED", "waiting": "WAITING"},
+  "job_done": "JOB_DONE",
+  "log_glob": "*.out",
+  "tail_bytes": 4096,
+  "normal_regex": "ORCA TERMINATED NORMALLY",
+  "error_regex": "aborting|error termination"
+}

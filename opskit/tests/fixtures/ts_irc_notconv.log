@@ -1,0 +1,63 @@
+# SYNTHETIC-ORCA-FIXTURE (not real ORCA output)
+                                 *****************
+                                 * O   R   C   A *
+                                 *****************
+
+           SYNTHETIC TEST FIXTURE -- not a real calculation, no real molecule
+
+                         Program Version 6.1.0 -  RELEASE  -
+
+ Total Charge           Charge          ....    0
+ Multiplicity           Mult            ....    1
+
+                         *****************************************************
+                         *               GEOMETRY OPTIMIZATION CYCLE   1         *
+                         *****************************************************
+FINAL SINGLE POINT ENERGY      -100.001000000
+
+                         *****************************************************
+                         *               GEOMETRY OPTIMIZATION CYCLE   2         *
+                         *****************************************************
+FINAL SINGLE POINT ENERGY      -100.002000000
+
+                    ***        THE OPTIMIZATION HAS CONVERGED     ***
+
+-----------------------
+VIBRATIONAL FREQUENCIES
+-----------------------
+
+Scaling factor for frequencies =  1.000000000  (already applied!)
+
+     0:         0.00 cm**-1
+     1:         0.00 cm**-1
+     2:         0.00 cm**-1
+     3:         0.00 cm**-1
+     4:         0.00 cm**-1
+     5:         0.00 cm**-1
+     6:      -300.00 cm**-1    ***imaginary mode***
+     7:        50.00 cm**-1
+     8:        90.00 cm**-1
+
+
+------------
+NORMAL MODES
+------------
+(synthetic: omitted)
+
+--------------------------
+THERMOCHEMISTRY AT 298.15K
+--------------------------
+
+Temperature         ...   298.15 K
+Pressure            ...     1.00 atm
+
+G-E(el)                           ...      0.01234567 Eh      7.75 kcal/mol
+
+Final Gibbs free energy         ...   -100.00765433 Eh
+
+ IRC forward: maximum number of iterations reached, IRC did not converge
+
+                         *    IRC PATH SUMMARY  *
+
+                             ****ORCA TERMINATED NORMALLY****
+TOTAL RUN TIME: 0 days 0 hours 0 minutes 1 seconds 0 msec

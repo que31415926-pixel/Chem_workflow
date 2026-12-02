@@ -1,0 +1,41 @@
+# SYNTHETIC-ORCA-FIXTURE (not real ORCA output)
+                                 *****************
+                                 * O   R   C   A *
+                                 *****************
+
+           SYNTHETIC TEST FIXTURE -- not a real calculation, no real molecule
+
+                         Program Version 6.1.0 -  RELEASE  -
+
+----------------
+SYSTEM (synthetic)
+----------------
+ Total Charge           Charge          ....    0
+ Multiplicity           Mult            ....    1
+
+                         *****************************************************
+                         *               GEOMETRY OPTIMIZATION CYCLE   1         *
+                         *****************************************************
+---------------------------------------------------------------------
+FINAL SINGLE POINT ENERGY      -100.001000000
+
+                    ***********************HURRAY********************
+                    ***        THE OPTIMIZATION HAS CONVERGED     ***
+                    *************************************************
+
+                         *****************************************************
+                         *               GEOMETRY OPTIMIZATION CYCLE   2         *
+                         *****************************************************
+---------------------------------------------------------------------
+FINAL SINGLE POINT ENERGY      -100.002000000
+
+                         *****************************************************
+                         *               GEOMETRY OPTIMIZATION CYCLE   3         *
+                         *****************************************************
+---------------------------------------------------------------------
+FINAL SINGLE POINT ENERGY      -100.003000000
+
+The optimization did not converge but reached the maximum number of optimization cycles.
+
+                             ****ORCA TERMINATED NORMALLY****
+TOTAL RUN TIME: 0 days 0 hours 0 minutes 1 seconds 0 msec

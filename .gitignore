@@ -12,3 +12,25 @@ private/
 .DS_Store
 
 .ruff_cache/
+
+# --- workflow-v3: leak guard (repo_audit C-ix / D6; MASTER_lessons G-02, K-13) ---
+# Computation outputs, run receipts and cloud/budget state must never enter
+# this public repository. Put real results in runs/ or private/ (ignored above)
+# or in the private results repository. See CHANGES_workflow-v3.md.
+*.out
+*.tgz
+values.json
+chemflow-result.json
+submission.json
+cloud-*.json
+ledger*.json
+settlement_*.json
+profile*.json
+budget-policy*.json
+evidence*/
+*.densities
+*.uco
+*.uno
+*.qro
+# Tracked templates that the patterns above would otherwise hide:
+!v2/examples/*.example.json

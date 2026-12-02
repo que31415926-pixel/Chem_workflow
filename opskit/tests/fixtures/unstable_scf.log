@@ -1,0 +1,20 @@
+# SYNTHETIC-ORCA-FIXTURE (not real ORCA output)
+                                 *****************
+                                 * O   R   C   A *
+                                 *****************
+
+           SYNTHETIC TEST FIXTURE -- not a real calculation, no real molecule
+
+                         Program Version 6.1.0 -  RELEASE  -
+
+ Total Charge           Charge          ....    0
+ Multiplicity           Mult            ....    3
+
+UHF SCF STABILITY ANALYSIS (synthetic)
+     Stability Analysis indicates an UNSTABLE HF/KS wave function.
+
+                       Expectation value of <S**2>     :     2.150000
+FINAL SINGLE POINT ENERGY      -100.500000000
+
+                             ****ORCA TERMINATED NORMALLY****
+TOTAL RUN TIME: 0 days 0 hours 0 minutes 1 seconds 0 msec

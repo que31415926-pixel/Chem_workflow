@@ -1,0 +1,44 @@
+# SYNTHETIC-ORCA-FIXTURE (not real ORCA output)
+                                 *****************
+                                 * O   R   C   A *
+                                 *****************
+
+           SYNTHETIC TEST FIXTURE -- not a real calculation, no real molecule
+
+                         Program Version 6.1.0 -  RELEASE  -
+
+ Total Charge           Charge          ....    0
+ Multiplicity           Mult            ....    1
+
+================================================================================
+                                       INPUT FILE
+================================================================================
+NAME = synthetic.inp
+|  1> ! SyntheticMethod SyntheticBasis Opt Freq
+|  2> # comment in input: previous attempt did not converge
+|  3> * xyz 0 1
+|  4> *
+|  5> $new_job
+|  6> ! SyntheticCC SyntheticBasis
+|  7> * xyz 0 1
+|  8> *
+|  9>                          ****END OF INPUT****
+================================================================================
+
+                         *****************************************************
+                         *               GEOMETRY OPTIMIZATION CYCLE   1         *
+                         *****************************************************
+FINAL SINGLE POINT ENERGY      -100.001000000
+
+                    ***        THE OPTIMIZATION HAS CONVERGED     ***
+
+----------------------
+COUPLED CLUSTER ENERGY
+----------------------
+
+E(0)                                       ...   -200.100000000
+E(CORR)(corrected)                         ...     -0.800000000
+FINAL SINGLE POINT ENERGY      -200.900000000
+
+                             ****ORCA TERMINATED NORMALLY****
+TOTAL RUN TIME: 0 days 0 hours 0 minutes 1 seconds 0 msec

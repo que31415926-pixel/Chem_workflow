@@ -26,6 +26,33 @@ MODE = re.compile(r"^\s*(\d+):\s*(" + NUMBER + r")\s+cm\*\*-1")
 CONTROL_FILES = {"chemflow-task.json", "chemflow-result.json", "__chemflow_transfer__.json",
                  "chemflow-worker.err.log", "chemflow-worker.out.log"}
 STAGES = {"opt", "freq", "sp", "ts", "irc"}
+# Geometry-optimization events (repo_audit B7 / D3; MASTER_lessons A-08). Each
+# optimization block starts at cycle 1; the final state is the last event, so a
+# CONVERGED banner from an earlier block (relaxed-scan step, ScanTS scan) cannot
+# qualify a later block that ran out of cycles.
+OPT_BLOCK_START = re.compile(r"GEOMETRY\s+OPTIMIZATION\s+CYCLE\s+1(?!\d)", re.I)
+OPT_CONVERGED = re.compile(r"THE\s+OPTIMIZATION\s+HAS\s+CONVERGED", re.I)
+# ORCA 6: "The optimization did not converge but reached the maximum number of
+# optimization cycles." Deliberately broad (any "did not converge"/"has not
+# converged" line counts as a negative event): a false negative is rejected and
+# can be inspected, a false positive is silently accepted.
+OPT_NOT_CONVERGED = re.compile(r"\b(?:did\s+not\s+converge|has\s+not\s+converged)\b", re.I)
+# Coupled-cluster / DLPNO energy components (repo_audit C-vii; MASTER_lessons
+# A-10); the last occurrence of each wins.
+_CC_LINE = r"^\s*{}\s*\.\.\.\s*(" + NUMBER + r")(?:\s|$)"
+CC_REFERENCE = re.compile(_CC_LINE.format(r"E\(0\)"))
+CC_CORR_CORRECTED = re.compile(_CC_LINE.format(r"E\(CORR\)\(corrected\)"))
+CC_CORR = re.compile(_CC_LINE.format(r"E\(CORR\)"))
+CC_FIELDS = (
+    ("triples_correction_eh", re.compile(_CC_LINE.format(r"Triples\s+Correction\s+\(T\)"), re.I)),
+    ("correlation_energy_eh", re.compile(_CC_LINE.format(r"Final\s+correlation\s+energy"), re.I)),
+    ("ccsd_energy_eh", re.compile(_CC_LINE.format(r"E\(CCSD\)"))),
+    ("ccsd_t_energy_eh", re.compile(_CC_LINE.format(r"E\(CCSD\(T\)\)"))),
+)
+# Thermochemistry block; same line style as pathway.read_thermochemistry.
+THERMO_BLOCK = re.compile(r"^\s*THERMOCHEMISTRY AT\s+")
+THERMO_TEMPERATURE = re.compile(r"^\s*Temperature\s+\.\.\.\s*(" + NUMBER + r")\s+K\b")
+THERMO_PRESSURE = re.compile(r"^\s*Pressure\s+\.\.\.\s*(" + NUMBER + r")\s+atm\b")
 
 
 class Rejected(Exception):
@@ -92,6 +119,8 @@ def read_orca_log(path):
     obs = {"normal_termination": False, "optimization_converged": False}
     mode_table = False
     seen_modes = []
+    thermo_block = None  # {"temperature_K": ..., "pressure_atm": ...} of the open block
+    cc_corrected_seen = False  # DLPNO E(CORR)(corrected) takes precedence in its block
     with path.open(encoding="utf-8", errors="replace") as stream:
         for line in stream:
             # Omit echoed input: a comment containing a result marker cannot qualify a job.
@@ -99,10 +128,34 @@ def read_orca_log(path):
                 continue
             if "ORCA TERMINATED NORMALLY" in line and line.strip().strip("* ").strip() == "ORCA TERMINATED NORMALLY":
                 obs["normal_termination"] = True
-            if "THE OPTIMIZATION HAS CONVERGED" in line:
-                obs["optimization_converged"] = True
-            if "THE OPTIMIZATION DID NOT CONVERGE" in line or "THE OPTIMIZATION HAS NOT CONVERGED" in line:
+            if OPT_BLOCK_START.search(line):
                 obs["optimization_converged"] = False
+            if OPT_CONVERGED.search(line):
+                obs["optimization_converged"] = True
+            if OPT_NOT_CONVERGED.search(line):
+                obs["optimization_converged"] = False
+            match = CC_REFERENCE.match(line)
+            if match:
+                obs["reference_energy_eh"] = number(match[1])
+                cc_corrected_seen = False
+            match = CC_CORR_CORRECTED.match(line)
+            if match:
+                obs["ccsd_correlation_eh"] = number(match[1])
+                cc_corrected_seen = True
+            match = CC_CORR.match(line)
+            if match and not cc_corrected_seen:
+                obs["ccsd_correlation_eh"] = number(match[1])
+            for key, pattern in CC_FIELDS:
+                match = pattern.match(line)
+                if match:
+                    obs[key] = number(match[1])
+            if THERMO_BLOCK.match(line):
+                thermo_block = {}
+            if thermo_block is not None:
+                for key, pattern in (("temperature_K", THERMO_TEMPERATURE), ("pressure_atm", THERMO_PRESSURE)):
+                    match = pattern.match(line)
+                    if match and key not in thermo_block:
+                        thermo_block[key] = number(match[1])
             match = SINGLE_POINT.match(line)
             if match:
                 obs["electronic_energy_eh"] = number(match[1])
@@ -115,6 +168,13 @@ def read_orca_log(path):
             match = re.search(r"^\s*Final Gibbs free energy\s*[:. ]+(" + NUMBER + r")\s+Eh", line, re.I)
             if match:
                 obs["gibbs_free_energy_eh"] = number(match[1])
+                # The free energy always carries the T and P of its own block;
+                # stale values from an earlier block must not survive.
+                for key in ("temperature_K", "pressure_atm"):
+                    if thermo_block and key in thermo_block:
+                        obs["thermochemistry_" + key] = thermo_block[key]
+                    else:
+                        obs.pop("thermochemistry_" + key, None)
             match = re.search(r"^\s*T1 diagnostic\s*[:. ]+(" + NUMBER + r")", line, re.I)
             if match:
                 obs["t1_diagnostic"] = number(match[1])

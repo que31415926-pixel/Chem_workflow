@@ -1,0 +1,22 @@
+                                 *****************
+                                 * O   R   C   A *
+                                 *****************
+
+           SYNTHETIC TEST FIXTURE -- not a real calculation, no real molecule
+
+                         Program Version 6.0.1 -  RELEASE  -
+
+----------------
+SYSTEM (synthetic)
+----------------
+ Total Charge           Charge          ....    0
+ Multiplicity           Mult            ....    1
+
+                         ***********************
+                         *    IRC PATH SUMMARY  *
+                         ***********************
+ (synthetic: path table omitted)
+FINAL SINGLE POINT ENERGY      -100.000000000
+
+                             ****ORCA TERMINATED NORMALLY****
+TOTAL RUN TIME: 0 days 0 hours 0 minutes 1 seconds 0 msec

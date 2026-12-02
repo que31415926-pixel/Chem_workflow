@@ -1,0 +1,6 @@
+# Paths (or globs; * also matches /) exempt from the name, extension and
+# content checks of tools/precommit_guard.sh. The 50 MB size limit still
+# applies. Add an entry only for a reviewed false positive, with a comment.
+
+# Tracked templates with placeholder values only (no real account data).
+v2/examples/*.example.json

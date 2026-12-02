@@ -208,9 +208,9 @@ class PrecommitGuardTest(unittest.TestCase):
         # even with the old path-based entry, a real-looking log is refused
         self.write(".precommit-allowlist", "orca:opskit/tests/*\n")
         self.git("add", ".precommit-allowlist")
-        self.stage("opskit/tests/fixtures/real_k4.log",
+        self.stage("opskit/tests/fixtures/real_job.log",
                    "\n" + ORCA_BANNER + "\nFINAL SINGLE POINT ENERGY -1076.1\n" + ORCA_END)
-        self.assert_rejected("real_k4.log")
+        self.assert_rejected("real_job.log")
 
     def test_marked_synthetic_fixture_passes(self):
         self.stage("opskit/tests/fixtures/fake.log",
@@ -427,8 +427,8 @@ class RepositoryIgnoreRulesTest(unittest.TestCase):
 
     def test_result_files_are_ignored(self):
         paths = ["values.json", "x.out", "v2/run/chemflow-result.json", "a.tgz", "submission.json",
-                 "cloud-k2.json", "ledger.json", "settlement_2026.json", "profile.json",
-                 "budget-policy.json", "evidence_k2/receipt.txt", "m.gbw", "m.densities",
+                 "cloud-run1.json", "ledger.json", "settlement_2026.json", "profile.json",
+                 "budget-policy.json", "evidence_run1/receipt.txt", "m.gbw", "m.densities",
                  "m.uco", "m.uno", "m.qro", ".env"]
         ignored = set(self.check_ignore(paths).stdout.split())
         self.assertEqual(set(paths) - ignored, set())

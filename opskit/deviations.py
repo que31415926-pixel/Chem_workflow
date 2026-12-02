@@ -385,7 +385,7 @@ def build_new_entry(args):
                 data[k] = v
     stage = data.get("stage")
     if not isinstance(stage, str) or not RE_STAGE.match(stage):
-        raise InputError("stage must be alphanumeric (e.g. K4)")
+        raise InputError("stage must be alphanumeric (e.g. S2)")
     return data
 
 
@@ -626,7 +626,7 @@ def main(argv=None):
     a.add_argument("--direction", help="optional: direction of the effect (free text)")
     a.add_argument("--first-result-seen-at", dest="first_result_seen_at",
                    help="optional: UTC time the first affected result was seen (YYYY-MM-DDTHH:MM:SSZ)")
-    a.add_argument("--legacy-id", dest="legacy_id", help="optional: historical number, e.g. DR-K4-01")
+    a.add_argument("--legacy-id", dest="legacy_id", help="optional: historical number, e.g. DR-S2-01")
     a.add_argument("--source-ref", dest="source_ref", help="optional: where the decision is documented")
 
     v = sub.add_parser("validate", help="check fields, tier rules, references and the hash chain")

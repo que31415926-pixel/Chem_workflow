@@ -9,7 +9,7 @@
 
 1. **只读**。工具不写作业目录，不改标志文件，不发信号，不杀进程。唯一的输出是调用者指定的文件（stdout、`--out`、登记文件）。`orca_qc` 的 `--out` 落在日志所在的作业目录里、`lane_status` 的 `--out` 落在 JOBS_ROOT 里时，工具拒绝执行（退出码 2）。注意 `orca_qc` 只认得作业目录本身，写到 `JOBS_ROOT/<job>/qc.json` 这类位置它不会拦，输出位置由调用方负责放到运行目录之外。按 R4 §4.1，这属于 **Class 1 只读观察**：K4 运行期间可以上线，回滚只需停掉 cron。
 2. **不阻塞**。`verdict`、`state`、`overdue` 都只是报告，不推进也不阻塞任何流程。推进与否仍按冻结方案和常设授权来定。
-3. **科学阈值和科学处理规则不设默认值**（K-01）。虚频阈值、软负频处理策略、T1 上限、温度容差、目标版本这些一律来自外部 spec 文件。缺少必需字段时退出码为 2；缺少需要核对的观测值、或出现 spec 没有声明如何处理的情况（例如有硬虚频但没声明期望个数）时，结论为 `indeterminate`，不会是 pass。spec 里要写 `source_ref`（比如 `R-K4-01 §4.1(3)`），qc.json 会记下 spec 的 sha256。
+3. **科学阈值和科学处理规则不设默认值**（K-01）。虚频阈值、软负频处理策略、T1 上限、温度容差、目标版本这些一律来自外部 spec 文件。缺少必需字段时退出码为 2；缺少需要核对的观测值、或出现 spec 没有声明如何处理的情况（例如有硬虚频但没声明期望个数）时，结论为 `indeterminate`，不会是 pass。spec 里要写 `source_ref`（比如 `<frozen-plan> §4.1(3)`），qc.json 会记下 spec 的 sha256。
 4. **可追溯**。qc.json 里有工具自身、spec 和日志三者的 sha256。偏差登记用累积 sha256 链发现误改和截断（不能防恶意重算，见第 3 节）。constraints 头行带 sha256 和 version。
 5. 运维参数（stale 小时数、overdue 倍数、目录布局）不属于科学判据，可以有默认值，也都能改。
 
@@ -36,7 +36,7 @@ JOBDIR 模式只在目录第一层找 `*.out` 和 `*.log`，只接受带 ORCA �
 | 字段 | 必需 | 含义 |
 |---|---|---|
 | `spec_id` | 是 | spec 标识 |
-| `source_ref` | 是 | 阈值出处，例如 `R-K4-01 §4.1(3)` |
+| `source_ref` | 是 | 阈值出处，例如 `<frozen-plan> §4.1(3)` |
 | `imag_threshold_cm1` | 是 | 正数。ν ≤ −阈值记为 `hard_imaginary`；−阈值 < ν < 0 记为 `soft_negative`，单列 |
 | `temperature_tol_K` | 是 | 温度核对容差 |
 | `soft_negative_policy` | 是 | `warn` / `indeterminate` / `fail`，**没有默认值**。存在软负频时该项检查取这个状态，决定 verdict。U11 未决期间用 `indeterminate`：含软负频的物种 verdict 为 indeterminate（退出码 3），不会被当作干净结果送进下游 |
@@ -84,7 +84,7 @@ JOBDIR 模式只在目录第一层找 `*.out` 和 `*.log`，只接受带 ORCA �
 ## 2. lane_status.py：只读 task 级状态扫描
 
 ```bash
-python3 lane_status.py --root /data/jobs --node node83 \
+python3 lane_status.py --root /data/jobs --node node-a \
     --state-file /data/opsstatus/status.json --out /data/opsstatus/status.json \
     [--expect expected_hours.json] [--stale-hours 6] [--overdue-factor 1.6] \
     [--layout lane_layout.json] [--scratch /scratch]
@@ -95,7 +95,7 @@ python3 lane_status.py --root /data/jobs --node node83 \
 - 作业完成时写 `<job>/JOB_DONE`；
 - 每个步骤取最新的 `*.out`，读末尾 4 KB。
 
-**重试语义**：START 的 mtime 晚于某个 FAILED/DONE/END 时，这个旧标志视为上一轮尝试的残留，不参与判定，按新一轮尝试判 running 或 stale，hint 里注明“old flag(s) overridden”。同理，mtime 早于 START 的 .out 是上一轮的日志，不用它的末尾判定（hint 注明“log predates START”）。node83 的 run_job 重试时会不会清理旧标志，**尚未向 DeepSeek 核实**；即使它会清理，这条规则也不会误判。
+**重试语义**：START 的 mtime 晚于某个 FAILED/DONE/END 时，这个旧标志视为上一轮尝试的残留，不参与判定，按新一轮尝试判 running 或 stale，hint 里注明“old flag(s) overridden”。同理，mtime 早于 START 的 .out 是上一轮的日志，不用它的末尾判定（hint 注明“log predates START”）。node-a 的 run_job 重试时会不会清理旧标志，**尚未向 DeepSeek 核实**；即使它会清理，这条规则也不会误判。
 
 **不可读的目录**：某个作业或步骤目录不可读（权限、扫描中途被归档或删除）时，该项记 `state: "unreadable"`（作业级的 `step` 为 null），带上 `error` 并写进 `warnings`，其余目录照常扫描。只有 JOBS_ROOT 本身不可读时才退出码 2。
 
@@ -133,12 +133,12 @@ cron 本身不挂在终端上，所以不需要 nohup。但一定要把输出重
 
 ```cron
 # m h dom mon dow  command        （服务器本地时区无所谓：*/5 与时区无关，status.json 内一律 UTC）
-*/5 * * * * /usr/bin/flock -n /tmp/lane_status.lock /usr/bin/python3 /opt/opskit/lane_status.py --root /data/jobs --node node83 --state-file /data/opsstatus/status.json --out /data/opsstatus/status.json --expect /data/opsstatus/expected_hours.json >>/data/opsstatus/lane_status.cron.log 2>&1 </dev/null
+*/5 * * * * /usr/bin/flock -n /tmp/lane_status.lock /usr/bin/python3 /opt/opskit/lane_status.py --root /data/jobs --node node-a --state-file /data/opsstatus/status.json --out /data/opsstatus/status.json --expect /data/opsstatus/expected_hours.json >>/data/opsstatus/lane_status.cron.log 2>&1 </dev/null
 ```
 
 - 安装前先备份现有 crontab：`crontab -l > ~/crontab.bak.$(date -u +%Y%m%dT%H%MZ)`，再用 `crontab -e` 追加上面这一行。不要用 `crontab file` 整体覆盖。
 - 通过 ssh 远程手动跑一次时，后台命令要整体写成 nohup 形式，否则 ssh 会挂住：
-  `ssh node83 'nohup /usr/bin/python3 /opt/opskit/lane_status.py ... >/dev/null 2>&1 </dev/null &'`
+  `ssh node-a 'nohup /usr/bin/python3 /opt/opskit/lane_status.py ... >/dev/null 2>&1 </dev/null &'`
 - status 目录必须放在 JOBS_ROOT 之外，工具会拒绝写进 JOBS_ROOT。
 - 上线流程（R4 §4.3，Class 1）：先与人工检查并行影子运行 24 h，逐条对照一致后再作为主监控。回滚只需注释掉这一行 cron，不留任何残留。
 
@@ -147,22 +147,22 @@ cron 本身不挂在终端上，所以不需要 nohup。但一定要把输出重
 登记文件为 JSON Lines（一行一条，不依赖 YAML），字段顺序固定：
 
 ```json
-{"id": "DR-K4-0007", "ts_utc": "2026-12-02T03:04:05Z", "stage": "K4", "tier": "B",
- "rule_ref": "R-K4-01 §4.1(3)", "change": "...", "quantified_impact": "...",
+{"id": "DR-S2-0007", "ts_utc": "2026-12-02T03:04:05Z", "stage": "S2", "tier": "B",
+ "rule_ref": "<frozen-plan> §4.1(3)", "change": "...", "quantified_impact": "...",
  "science_changed": false, "decided_by": "claude", "status": "proposed", "supersedes": []}
 ```
 
-可选字段（有值时存在必需字段之后，并在 effective 视图中显示）：`direction`（影响方向，自由文本）、`first_result_seen_at`（首次看到受影响结果的 UTC 时间，`YYYY-MM-DDTHH:MM:SSZ`，用来区分“看结果之前/之后”定的偏差）、`legacy_id`（保留历史编号，如 `DR-K4-01`，不得重复）、`source_ref`（决定记录在哪里）。命令行对应 `--direction`、`--first-result-seen-at`、`--legacy-id`、`--source-ref`。`add --json` 只接受上述必需字段（除自动生成的 `id`、`ts_utc`）和这四个可选字段；出现任何其他字段（例如 `orig_ts`、`source`）都会以退出码 2 拒绝，并列出支持的字段名，不会静默丢弃。
+可选字段（有值时存在必需字段之后，并在 effective 视图中显示）：`direction`（影响方向，自由文本）、`first_result_seen_at`（首次看到受影响结果的 UTC 时间，`YYYY-MM-DDTHH:MM:SSZ`，用来区分“看结果之前/之后”定的偏差）、`legacy_id`（保留历史编号，如 `D<frozen-plan>`，不得重复）、`source_ref`（决定记录在哪里）。命令行对应 `--direction`、`--first-result-seen-at`、`--legacy-id`、`--source-ref`。`add --json` 只接受上述必需字段（除自动生成的 `id`、`ts_utc`）和这四个可选字段；出现任何其他字段（例如 `orig_ts`、`source`）都会以退出码 2 拒绝，并列出支持的字段名，不会静默丢弃。
 
 ```bash
 # 追加：id（DR-<stage>-NNNN，按 stage 递增）和 ts_utc 自动生成；status 默认 proposed
-python3 deviations.py add --file ops/deviations.jsonl --stage K4 --tier A \
+python3 deviations.py add --file ops/deviations.jsonl --stage S2 --tier A \
     --rule-ref "RUNBOOK §2" --change "并行核数 16→12" --impact "墙钟约 +25%，不改计算内容" \
     --science-changed false --decided-by claude --status active
 python3 deviations.py add --file ops/deviations.jsonl --json @entry.json
 
 python3 deviations.py validate  --file ops/deviations.jsonl [--expect-head <链头前缀>] [--min-entries N]
-python3 deviations.py effective --file ops/deviations.jsonl --stage K4 [--out effective_K4.md]
+python3 deviations.py effective --file ops/deviations.jsonl --stage S2 [--out effective_S2.md]
 python3 deviations.py pending   --file ops/deviations.jsonl --soft-timeout-h 12 [--json]
 ```
 

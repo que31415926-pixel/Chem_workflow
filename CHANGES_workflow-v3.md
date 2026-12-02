@@ -3,7 +3,7 @@
 Four changes taken from the code audit (`repo_audit`, items B1, B6, B7, C-vii, C-ix, D3, D5, D6) and the lessons list (`MASTER_lessons`, items A-05, A-08, A-10, G-02, K-13). Each one has tests. Only D5 is a breaking change.
 
 > **Before merging D5:** finish one of the following first, and record it in the PR description.
-> 1. Audit the private scripts for `import chemflow` / `from chemflow` / `chemflow2` (read-only grep) and show that no frozen pipeline (for example the K2 analysis) uses the vendored `equilibrium.py` defaults; **or**
+> 1. Audit the private scripts for `import chemflow` / `from chemflow` / `chemflow2` (read-only grep) and show that no frozen pipeline (for example a frozen analysis pipeline) uses the vendored `equilibrium.py` defaults; **or**
 > 2. Pin the ChemFlow commit used by every freeze point in the private `ops/PINS.md` (commit sha plus install method, non-editable).
 >
 > Otherwise a frozen script that relied on the old defaults would fail on replay, or would silently pick up new behaviour (red-team review M11).
@@ -19,7 +19,7 @@ Four changes taken from the code audit (`repo_audit`, items B1, B6, B7, C-vii, C
 
 ## D6 — repository leak guard (repo_audit C-ix, D6; MASTER_lessons G-02, K-13)
 
-**Why.** Unpublished K3 results were pushed to this public repository once already. A push like that cannot be undone, because the data stays in git history. The old root `.gitignore` did not cover ORCA logs, archives, run receipts, cloud profiles or budget ledgers. `batch fetch` and `cloud_setup` write to any path the user gives, so their output could be swept into a commit by `git add .`. A local hook alone is not enough: it has to be installed by hand in every clone, some clients skip hooks, and `--no-verify` turns it off. So the same scanner also runs in CI.
+**Why.** Unpublished research results were pushed to this public repository once already. A push like that cannot be undone, because the data stays in git history. The old root `.gitignore` did not cover ORCA logs, archives, run receipts, cloud profiles or budget ledgers. `batch fetch` and `cloud_setup` write to any path the user gives, so their output could be swept into a commit by `git add .`. A local hook alone is not enough: it has to be installed by hand in every clone, some clients skip hooks, and `--no-verify` turns it off. So the same scanner also runs in CI.
 
 **What changed.**
 - **Root `.gitignore`.** Added `*.out *.tgz values.json chemflow-result.json submission.json cloud-*.json ledger*.json settlement_*.json profile*.json budget-policy*.json evidence*/ *.densities *.uco *.uno *.qro`. `*.gbw` and `.env` were already listed, and the existing rules are kept. The two tracked templates `v2/examples/*.example.json` are let through again with a `!` rule. A check with `git ls-files | git check-ignore --stdin --no-index` finds no tracked file hidden by the new rules.

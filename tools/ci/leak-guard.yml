@@ -1,0 +1,46 @@
+# Leak guard (repo_audit D6; MASTER_lessons G-02, K-13): run the same
+# tools/precommit_guard.sh as the local pre-commit hook on every commit that a
+# pull request or a push adds, so that clones without the hook are covered.
+# Read-only: no secrets, contents: read only, credentials not persisted.
+# Make this check required for the default branch in the repository settings.
+name: leak-guard
+
+on:
+  pull_request:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scan added and modified files (base..head)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          zero=0000000000000000000000000000000000000000
+          head=$(git rev-parse HEAD)   # PR: the test merge commit; push: the pushed tip
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            base="$PR_BASE"
+          else
+            base="${PUSH_BEFORE:-$zero}"
+            # new branch or force-push: compare with the default branch instead
+            if [ "$base" = "$zero" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+              base=$(git merge-base "origin/$DEFAULT_BRANCH" "$head" 2>/dev/null || echo "$zero")
+            fi
+          fi
+          echo "scanning $base..$head"
+          bash tools/precommit_guard.sh --range "$base..$head"

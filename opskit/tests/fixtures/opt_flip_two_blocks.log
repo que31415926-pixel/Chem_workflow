@@ -28,7 +28,7 @@ FINAL SINGLE POINT ENERGY      -100.002000000
                     ***        THE OPTIMIZATION HAS CONVERGED     ***
                     *************************************************
 
-$new_job (synthetic second optimization)
+  (synthetic: a second optimization block within the same job)
 
                          *****************************************************
                          *               GEOMETRY OPTIMIZATION CYCLE   1         *

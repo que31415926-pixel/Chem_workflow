@@ -34,7 +34,7 @@ FINAL SINGLE POINT ENERGY      -100.002000000
 ---------------------------------------------------------------------
 FINAL SINGLE POINT ENERGY      -100.003000000
 
-   ... geometry has not converged after the maximum number of cycles
+The optimization did not converge but reached the maximum number of optimization cycles.
 
                              ****ORCA TERMINATED NORMALLY****
 TOTAL RUN TIME: 0 days 0 hours 0 minutes 1 seconds 0 msec

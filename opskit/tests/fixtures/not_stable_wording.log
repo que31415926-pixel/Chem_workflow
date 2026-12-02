@@ -1,0 +1,17 @@
+                                 *****************
+                                 * O   R   C   A *
+                                 *****************
+
+           SYNTHETIC TEST FIXTURE -- not a real calculation, no real molecule
+
+                         Program Version 6.1.0 -  RELEASE  -
+
+ Total Charge           Charge          ....    0
+ Multiplicity           Mult            ....    1
+
+UHF STABILITY ANALYSIS (synthetic)
+ Stability analysis: the solution is not stable
+FINAL SINGLE POINT ENERGY      -100.500000000
+
+                             ****ORCA TERMINATED NORMALLY****
+TOTAL RUN TIME: 0 days 0 hours 0 minutes 1 seconds 0 msec

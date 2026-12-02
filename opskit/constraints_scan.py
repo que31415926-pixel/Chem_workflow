@@ -17,7 +17,10 @@ into every agent prompt; grep returned artefacts for forbidden terms).
       case-insensitive unless the pattern says otherwise, e.g. (?-i:IAM)),
       scans text files under PATH line by line and prints
       path:line:pattern<TAB>excerpt for each hit. The constraints file itself
-      is skipped. Exit 1 if anything matched, 0 if clean, 2 on input error.
+      is skipped. Files that cannot be scanned (binary, not UTF-8 / no BOM,
+      symlinks, special files, over --max-bytes, unreadable) are listed.
+      Exit 1 if anything matched; else 4 if any file was skipped (unless
+      --allow-skip); else 0. Exit 2 on input error.
 
 Read only. Python 3.9+ standard library only.
 """
@@ -28,6 +31,7 @@ import hashlib
 import json
 import os
 import re
+import stat as _stat
 import sys
 
 RE_VERSION = re.compile(r"^\s*(?:[-*>#]\s*)*\**version\**\s*:\s*\**\s*(\S+?)\**\s*$", re.I)
@@ -92,13 +96,39 @@ def forbidden_patterns(text):
     return pats
 
 
-def is_text(path, probe=8192):
+BOMS = ((b"\xef\xbb\xbf", "utf-8-sig"), (b"\xff\xfe\x00\x00", "utf-32"), (b"\x00\x00\xfe\xff", "utf-32"),
+        (b"\xff\xfe", "utf-16"), (b"\xfe\xff", "utf-16"))
+
+
+def load_text(path, max_bytes):
+    """Return (text, None) or (None, reason why the file was not scanned)."""
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        return None, "unreadable: %s" % exc
+    if _stat.S_ISLNK(st.st_mode):
+        return None, "symlink (not followed)"
+    if not _stat.S_ISREG(st.st_mode):
+        return None, "not a regular file"
+    if max_bytes and st.st_size > max_bytes:
+        return None, "larger than --max-bytes (%d bytes)" % st.st_size
     try:
         with open(path, "rb") as fh:
-            chunk = fh.read(probe)
-    except OSError:
-        return False
-    return b"\x00" not in chunk
+            data = fh.read()
+    except OSError as exc:
+        return None, "unreadable: %s" % exc
+    for bom, enc in BOMS:
+        if data.startswith(bom):
+            try:
+                return data.decode(enc), None
+            except UnicodeDecodeError:
+                return None, "undecodable (%s BOM but invalid data)" % enc
+    if b"\x00" in data:
+        return None, "binary (NUL bytes; e.g. .docx/.pdf or UTF-16 without BOM)"
+    try:
+        return data.decode("utf-8"), None
+    except UnicodeDecodeError:
+        return None, "undecodable (not UTF-8)"
 
 
 def iter_files(paths):
@@ -128,37 +158,42 @@ def cmd_header(args):
 def cmd_scan(args):
     pats = forbidden_patterns(read_text(args.constraints))
     skip_real = os.path.realpath(args.constraints)
-    hits, scanned, skipped = [], 0, 0
+    hits, scanned, skipped = [], 0, []
     for path in iter_files(args.paths):
         if os.path.realpath(path) == skip_real:
             continue
         if any(fnmatch.fnmatch(path, g) or fnmatch.fnmatch(os.path.basename(path), g)
                for g in (args.exclude or [])):
             continue
-        if args.max_bytes and os.path.getsize(path) > args.max_bytes:
-            skipped += 1
-            continue
-        if not is_text(path):
-            skipped += 1
+        text, reason = load_text(path, args.max_bytes)
+        if text is None:
+            skipped.append({"file": path, "reason": reason})
             continue
         scanned += 1
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
-            for lineno, line in enumerate(fh, 1):
-                for src, rx in pats:
-                    if rx.search(line):
-                        hits.append({"file": path, "line": lineno, "pattern": src,
-                                     "text": line.strip()[:200]})
+        for lineno, line in enumerate(text.splitlines(), 1):
+            for src, rx in pats:
+                if rx.search(line):
+                    hits.append({"file": path, "line": lineno, "pattern": src,
+                                 "text": line.strip()[:200]})
     if args.json:
         sys.stdout.write(json.dumps({"constraints": os.path.abspath(args.constraints),
                                      "constraints_sha256": file_sha(args.constraints),
-                                     "files_scanned": scanned, "files_skipped": skipped,
-                                     "hits": hits}, ensure_ascii=False, indent=2) + "\n")
+                                     "files_scanned": scanned, "files_skipped": len(skipped),
+                                     "skipped": skipped, "hits": hits}, ensure_ascii=False, indent=2) + "\n")
     else:
         for h in hits:
             sys.stdout.write("%s:%d:%s\t%s\n" % (h["file"], h["line"], h["pattern"], h["text"]))
+        for sk in skipped:
+            sys.stderr.write("constraints_scan: SKIPPED %s -- %s\n" % (sk["file"], sk["reason"]))
         sys.stderr.write("constraints_scan: %d hit(s) in %d text file(s) scanned (%d skipped)\n"
-                         % (len(hits), scanned, skipped))
-    return 1 if hits else 0
+                         % (len(hits), scanned, len(skipped)))
+    if hits:
+        return 1
+    if skipped and not args.allow_skip:
+        sys.stderr.write("constraints_scan: %d file(s) NOT scanned -> exit 4 (incomplete); "
+                         "convert them to text or pass --allow-skip\n" % len(skipped))
+        return 4
+    return 0
 
 
 def main(argv=None):
@@ -171,6 +206,8 @@ def main(argv=None):
     s.add_argument("--exclude", action="append", help="glob to skip (repeatable)")
     s.add_argument("--max-bytes", type=int, default=0, help="skip files larger than this (0 = no limit)")
     s.add_argument("--json", action="store_true")
+    s.add_argument("--allow-skip", action="store_true",
+                   help="exit 0 even if some files could not be scanned (they are still listed)")
     s.add_argument("paths", nargs="+")
     try:
         args = ap.parse_args(argv)

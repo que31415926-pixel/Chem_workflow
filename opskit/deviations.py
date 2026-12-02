@@ -45,7 +45,10 @@ except ImportError:  # pragma: no cover
 
 FIELDS = ["id", "ts_utc", "stage", "tier", "rule_ref", "change", "quantified_impact",
           "science_changed", "decided_by", "status", "supersedes"]
+# optional fields, stored after the required ones when present
+OPTIONAL_FIELDS = ["direction", "first_result_seen_at", "legacy_id", "source_ref"]
 TIERS = ("A", "B", "C")
+TIER_RANK = {"A": 0, "B": 1, "C": 2}
 DECIDERS = ("auto", "claude", "user")
 STATUSES = ("proposed", "active", "superseded", "rejected")
 RE_ID = re.compile(r"^DR-([A-Za-z0-9]+)-(\d{4,})$")
@@ -117,7 +120,11 @@ def read_chain(register):
 
 
 def serialize(entry):
-    return json.dumps({k: entry[k] for k in FIELDS}, ensure_ascii=False)
+    out = {k: entry[k] for k in FIELDS}
+    for k in OPTIONAL_FIELDS:
+        if entry.get(k) is not None:
+            out[k] = entry[k]
+    return json.dumps(out, ensure_ascii=False)
 
 
 # --------------------------------------------------------------------------
@@ -131,9 +138,14 @@ def check_entry_fields(e, where):
     if missing:
         errs.append("%s: missing field(s) %s" % (where, ", ".join(missing)))
         return errs, warns
-    extra = [k for k in e if k not in FIELDS]
+    extra = [k for k in e if k not in FIELDS and k not in OPTIONAL_FIELDS]
     if extra:
         warns.append("%s: unknown field(s) %s" % (where, ", ".join(extra)))
+    for k in OPTIONAL_FIELDS:
+        if e.get(k) is not None and (not isinstance(e[k], str) or not e[k].strip()):
+            errs.append("%s: optional field %s must be a non-empty string when present" % (where, k))
+    if isinstance(e.get("first_result_seen_at"), str) and not RE_TS.match(e["first_result_seen_at"]):
+        errs.append("%s: first_result_seen_at must be YYYY-MM-DDTHH:MM:SSZ" % where)
     for k in ("id", "ts_utc", "stage", "rule_ref", "change", "quantified_impact"):
         if not isinstance(e[k], str) or not e[k].strip():
             errs.append("%s: %s must be a non-empty string" % (where, k))
@@ -161,10 +173,19 @@ def check_entry_fields(e, where):
 def check_rules(e, by_id, where):
     """Tier / cross-reference rules for one entry given the earlier entries."""
     errs, warns = [], []
-    if e["science_changed"] is True and e["tier"] == "A":
-        errs.append("%s: science_changed=true cannot be tier A" % where)
+    if e["science_changed"] is True and e["tier"] != "C":
+        errs.append("%s: science_changed=true must be tier C (got tier %s)" % (where, e["tier"]))
     if e["tier"] == "C" and e["status"] != "proposed" and e["decided_by"] != "user":
         errs.append("%s: tier C (status %s) must be decided_by=user" % (where, e["status"]))
+    # every entry reachable through supersedes (cascade: proposal -> its targets -> ...)
+    tier_c_reached = [x["id"] for x in supersede_closure(e, by_id) if x["tier"] == "C"]
+    if tier_c_reached:
+        if e["status"] == "active" and e["decided_by"] != "user":
+            errs.append("%s: supersedes (directly or by cascade) tier-C entr%s %s, must be decided_by=user"
+                        % (where, "y" if len(tier_c_reached) == 1 else "ies", ", ".join(tier_c_reached)))
+        if e["status"] == "proposed" and e["tier"] != "C":
+            errs.append("%s: a proposal that would supersede tier-C entr%s %s must itself be tier C"
+                        % (where, "y" if len(tier_c_reached) == 1 else "ies", ", ".join(tier_c_reached)))
     seen = set()
     for ref in e["supersedes"]:
         if ref == e["id"]:
@@ -177,14 +198,38 @@ def check_rules(e, by_id, where):
         if target is None:
             errs.append("%s: supersedes unknown or later id %s" % (where, ref))
             continue
-        if target["tier"] == "C" and e["status"] in ("active", "rejected") and e["decided_by"] != "user":
+        if target["tier"] == "C" and e["status"] == "rejected" and e["decided_by"] != "user":
             errs.append("%s: decides on tier-C entry %s, must be decided_by=user" % (where, ref))
+        if e["status"] == "active" and target["status"] == "proposed":
+            # an approval may not downgrade what it approves
+            if TIER_RANK[e["tier"]] < TIER_RANK[target["tier"]]:
+                errs.append("%s: approves %s (tier %s) with lower tier %s"
+                            % (where, ref, target["tier"], e["tier"]))
+            if target["science_changed"] and not e["science_changed"]:
+                errs.append("%s: approves %s (science_changed=true) with science_changed=false"
+                            % (where, ref))
         if e["status"] == "rejected" and target["status"] != "proposed":
             errs.append("%s: a rejected entry may only target proposals (%s is %s)"
                         % (where, ref, target["status"]))
     if e["status"] == "superseded":
         warns.append("%s: recorded with status=superseded; normally superseding is derived" % where)
     return errs, warns
+
+
+def supersede_closure(e, by_id):
+    """Entries reachable from e through supersedes, transitively (earlier entries only)."""
+    out, seen, stack = [], set(), list(e.get("supersedes") or [])
+    while stack:
+        ref = stack.pop()
+        if ref in seen or ref == e.get("id"):
+            continue
+        seen.add(ref)
+        t = by_id.get(ref)
+        if t is None:
+            continue
+        out.append(t)
+        stack.extend(t.get("supersedes") or [])
+    return out
 
 
 def load_and_validate(register, verify_chain=True):
@@ -214,6 +259,8 @@ def load_and_validate(register, verify_chain=True):
         where = "line %d (%s)" % (i, e["id"])
         if e["id"] in by_id:
             errs.append("%s: duplicate id" % where)
+        if e.get("legacy_id") and any(x.get("legacy_id") == e["legacy_id"] for x in entries):
+            errs.append("%s: duplicate legacy_id %s" % (where, e["legacy_id"]))
         ts = parse_ts(e["ts_utc"])
         if last_ts is not None and ts < last_ts:
             errs.append("%s: ts_utc %s earlier than previous line" % (where, e["ts_utc"]))
@@ -326,6 +373,10 @@ def build_new_entry(args):
         data["science_changed"] = parse_bool(args.science_changed)
         data["status"] = args.status or "proposed"
         data["supersedes"] = [x.strip() for x in (args.supersedes or "").split(",") if x.strip()]
+        for k in OPTIONAL_FIELDS:
+            v = getattr(args, k, None)
+            if v is not None:
+                data[k] = v
     stage = data.get("stage")
     if not isinstance(stage, str) or not RE_STAGE.match(stage):
         raise InputError("stage must be alphanumeric (e.g. K4)")
@@ -338,6 +389,10 @@ def cmd_add(args):
     d = os.path.dirname(os.path.abspath(register))
     if not os.path.isdir(d):
         raise InputError("directory does not exist: %s" % d)
+    if read_raw(register)[0] and not os.path.exists(chain_path(register)):
+        sys.stderr.write("deviations: chain file %s missing for a non-empty register; refusing\n"
+                         % chain_path(register))
+        return 1
     lk = lock(register)
     try:
         entries, errs, warns, hashes = load_and_validate(register)
@@ -361,6 +416,8 @@ def cmd_add(args):
             return 2
         by_id = {e["id"]: e for e in entries}
         re_, rw = check_rules(data, by_id, "new entry %s" % data["id"])
+        if data.get("legacy_id") and any(e.get("legacy_id") == data["legacy_id"] for e in entries):
+            re_.append("legacy_id %s already used" % data["legacy_id"])
         for w in rw:
             sys.stderr.write("deviations: warning: %s\n" % w)
         if re_:
@@ -387,11 +444,26 @@ def cmd_add(args):
     finally:
         lk.close()
     sys.stdout.write(data["id"] + "\n")
+    sys.stderr.write("deviations: appended %s; chain head %s (%d entries).\n"
+                     "deviations: commit and push %s and %s to the git remote now -- the hash chain only\n"
+                     "            detects accidental edits/truncation; the remote history is the anchor.\n"
+                     % (data["id"], h, len(hashes) + 1, register, chain_path(register)))
     return 0
 
 
 def cmd_validate(args):
     entries, errs, warns, hashes = load_and_validate(args.file)
+    if args.min_entries is not None and len(entries) < args.min_entries:
+        errs.append("register has %d entries, fewer than --min-entries %d (truncated?)"
+                    % (len(entries), args.min_entries))
+    if args.expect_head:
+        exp = args.expect_head.strip().lower()
+        if len(exp) < 12:
+            raise InputError("--expect-head needs at least 12 hex characters")
+        # the anchored head must appear somewhere in the chain (later appends are fine)
+        if not any(h.startswith(exp) for h in hashes):
+            errs.append("anchored chain head %s not found in the recomputed chain: history differs "
+                        "from the anchored state (edited, recomputed or truncated)" % exp)
     for w in warns:
         sys.stdout.write("WARN  %s\n" % w)
     for e in errs:
@@ -450,6 +522,13 @@ def cmd_effective(args):
                        % (e["id"], e["tier"], e["ts_utc"], e["decided_by"],
                           "yes" if e["science_changed"] else "no", e["change"]))
             out.append("  - 影响量化：%s%s" % (e["quantified_impact"], extra))
+            opt_bits = []
+            for k, label in (("legacy_id", "历史编号"), ("direction", "方向"),
+                             ("first_result_seen_at", "首次看到结果"), ("source_ref", "出处")):
+                if e.get(k):
+                    opt_bits.append("%s：%s" % (label, e[k]))
+            if opt_bits:
+                out.append("  - " + "；".join(opt_bits))
         out.append("")
     closed = [e for e in sel if eff[e["id"]]["status"] in ("superseded", "rejected")]
     out.append("## 已被取代 / 已拒绝")
@@ -462,7 +541,8 @@ def cmd_effective(args):
             ("被 %s 拒绝" % st["by"] if st["by"] else "登记即为 rejected")
         if st["status"] == "superseded" and not st["by"]:
             how = "登记即为 superseded"
-        out.append("- %s（%s）：%s -- %s" % (e["id"], e["rule_ref"], e["change"], how))
+        legacy = "（历史编号 %s）" % e["legacy_id"] if e.get("legacy_id") else ""
+        out.append("- %s%s（%s）：%s -- %s" % (e["id"], legacy, e["rule_ref"], e["change"], how))
     out.append("")
     pend = [e for e in sel if eff[e["id"]]["status"] == "proposed"]
     out.append("## 待定（proposed）：%d 条，详见 `deviations.py pending`" % len(pend))
@@ -490,7 +570,9 @@ def cmd_pending(args):
     for e in pend:
         row = {"id": e["id"], "tier": e["tier"], "ts_utc": e["ts_utc"], "rule_ref": e["rule_ref"],
                "change": e["change"], "science_changed": e["science_changed"]}
-        if e["tier"] == "B":
+        if e["science_changed"]:
+            row["note"] = "科学改动：须用户决定（不适用默认处理）"
+        elif e["tier"] == "B":
             if args.soft_timeout_h is None:
                 row["remaining_h"] = None
                 row["note"] = "未提供 --soft-timeout-h，无法计算默认处理时限"
@@ -535,9 +617,17 @@ def main(argv=None):
     a.add_argument("--decided-by", choices=DECIDERS)
     a.add_argument("--status", choices=STATUSES, help="default proposed")
     a.add_argument("--supersedes", help="comma-separated ids")
+    a.add_argument("--direction", help="optional: direction of the effect (free text)")
+    a.add_argument("--first-result-seen-at", dest="first_result_seen_at",
+                   help="optional: UTC time the first affected result was seen (YYYY-MM-DDTHH:MM:SSZ)")
+    a.add_argument("--legacy-id", dest="legacy_id", help="optional: historical number, e.g. DR-K4-01")
+    a.add_argument("--source-ref", dest="source_ref", help="optional: where the decision is documented")
 
     v = sub.add_parser("validate", help="check fields, tier rules, references and the hash chain")
     v.add_argument("--file", required=True)
+    v.add_argument("--expect-head", help="chain head recorded externally (e.g. in a git commit message); "
+                                        "must still be part of the chain")
+    v.add_argument("--min-entries", type=int, help="fail if the register has fewer entries")
 
     e = sub.add_parser("effective", help="Markdown view of deviations still in force")
     e.add_argument("--file", required=True)

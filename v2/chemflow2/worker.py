@@ -33,10 +33,10 @@ STAGES = {"opt", "freq", "sp", "ts", "irc"}
 OPT_BLOCK_START = re.compile(r"GEOMETRY\s+OPTIMIZATION\s+CYCLE\s+1(?!\d)", re.I)
 OPT_CONVERGED = re.compile(r"THE\s+OPTIMIZATION\s+HAS\s+CONVERGED", re.I)
 # ORCA 6: "The optimization did not converge but reached the maximum number of
-# optimization cycles." Deliberately broad (any "did not converge"/"has not
-# converged" line counts as a negative event): a false negative is rejected and
-# can be inspected, a false positive is silently accepted.
-OPT_NOT_CONVERGED = re.compile(r"\b(?:did\s+not\s+converge|has\s+not\s+converged)\b", re.I)
+# optimization cycles." Only optimization-specific wording counts as a negative
+# event (SCF/CP-SCF warnings after HURRAY must not reject a converged Opt+Freq).
+# Tests cover both the ORCA 6 lower-case and legacy upper-case wording.
+OPT_NOT_CONVERGED = re.compile(r"\boptimization\s+(?:did\s+not\s+converge|has\s+not\s+converged)\b", re.I)
 # Coupled-cluster / DLPNO energy components (repo_audit C-vii; MASTER_lessons
 # A-10); the last occurrence of each wins.
 _CC_LINE = r"^\s*{}\s*\.\.\.\s*(" + NUMBER + r")(?:\s|$)"

@@ -55,6 +55,8 @@ class TestConstraintsScan(unittest.TestCase):
         d = json.loads(so)
         self.assertEqual(len(d["hits"]), 3)
         self.assertEqual(d["files_skipped"], 1)   # binary
+        self.assertEqual(d["skipped"][0]["file"], os.path.join(self.art, "sub", "blob.bin"))
+        self.assertIn("binary", d["skipped"][0]["reason"])
 
     def test_scan_clean(self):
         self.write("plan.md", "All steps are computational.\nUse git push without force flags.\n")
@@ -79,6 +81,38 @@ class TestConstraintsScan(unittest.TestCase):
         rc, so, se = run_tool("constraints_scan.py", "scan", "--constraints", p, self.art)
         self.assertEqual(rc, 2)
         self.assertIn("bad regex", se)
+
+
+    def test_skipped_files_make_scan_incomplete(self):
+        self.write("report.docx", b"PK\x03\x04\x00\x00wet lab glove box\x00", mode="wb")
+        self.write("latin1.txt", "caf\xe9 wet lab\n".encode("latin-1"), mode="wb")
+        self.write("clean.md", "nothing here\n")
+        rc, so, se = run_tool("constraints_scan.py", "scan", "--constraints", EXAMPLE, self.art)
+        self.assertEqual(rc, 4, se)
+        self.assertIn("SKIPPED %s" % os.path.join(self.art, "report.docx"), se)
+        self.assertIn("SKIPPED %s" % os.path.join(self.art, "latin1.txt"), se)
+        self.assertIn("not UTF-8", se)
+        rc, so, se = run_tool("constraints_scan.py", "scan", "--allow-skip", "--constraints", EXAMPLE, self.art)
+        self.assertEqual(rc, 0, se)
+        self.assertIn("SKIPPED", se)       # still listed
+
+    def test_utf16_with_bom_is_scanned(self):
+        self.write("u16.txt", "line one\nplan: use a wet lab\n".encode("utf-16"), mode="wb")
+        rc, so, se = run_tool("constraints_scan.py", "scan", "--constraints", EXAMPLE, self.art)
+        self.assertEqual(rc, 1, se)
+        self.assertIn("u16.txt:2:wet[ -]?lab", so)
+
+    def test_special_files_skipped_without_hanging(self):
+        os.symlink(os.path.join(self.tmp, "missing-target"), os.path.join(self.art, "broken"))
+        fifo = os.path.join(self.art, "pipe")
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(fifo)
+        rc, so, se = run_tool("constraints_scan.py", "scan", "--max-bytes", "1000",
+                              "--constraints", EXAMPLE, self.art)
+        self.assertEqual(rc, 4, se)
+        self.assertIn("symlink", se)
+        if hasattr(os, "mkfifo"):
+            self.assertIn("not a regular file", se)
 
 
 if __name__ == "__main__":

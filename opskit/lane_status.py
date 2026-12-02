@@ -18,6 +18,13 @@ Default layout (matches the existing lane; override with --layout JSON):
   JOBS_ROOT/<job>/<NN_step>/{START,END,DONE,FAILED,WAITING}, *.out
   JOBS_ROOT/<job>/JOB_DONE
 
+Retry semantics: a FAILED / DONE / END flag whose mtime is older than START
+belongs to an earlier attempt and is ignored (hint: "old flag(s) overridden");
+likewise a log older than START is not judged by its tail.
+
+A job or step directory that cannot be read gets state "unreadable" (with the
+error) and the rest of the scan continues.
+
 Step state precedence:
   failed  : FAILED flag, or the newest *.out tail shows an error termination
             ("aborting" / "error termination") without ORCA TERMINATED NORMALLY
@@ -35,7 +42,6 @@ Exit codes: 0 status written, 2 input error.
 import argparse
 import datetime
 import fnmatch
-import glob
 import json
 import os
 import re
@@ -55,7 +61,7 @@ DEFAULT_LAYOUT = {
     "error_regex": r"aborting|error termination",
 }
 
-STATES = ("queued", "running", "done", "failed", "waiting", "stale", "unknown")
+STATES = ("queued", "running", "done", "failed", "waiting", "stale", "unknown", "unreadable")
 
 
 class InputError(Exception):
@@ -131,9 +137,10 @@ def expected_for(items, key):
 
 
 def mtime(path):
+    """mtime, or None if the file does not exist. Other errors (permission) propagate."""
     try:
         return os.stat(path).st_mtime
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return None
 
 
@@ -144,13 +151,16 @@ def read_tail(path, nbytes):
             size = fh.tell()
             fh.seek(max(0, size - nbytes))
             return fh.read().decode("utf-8", errors="replace")
-    except OSError:
+    except FileNotFoundError:   # vanished between listing and reading
         return None
 
 
-def newest_log(step_dir, log_glob):
+def newest_log(step_dir, names, log_glob):
     best, best_m = None, None
-    for path in glob.glob(os.path.join(step_dir, log_glob)):
+    for name in names:
+        if not fnmatch.fnmatchcase(name, log_glob):
+            continue
+        path = os.path.join(step_dir, name)
         if not os.path.isfile(path):
             continue
         m = mtime(path)
@@ -160,26 +170,45 @@ def newest_log(step_dir, log_glob):
 
 
 def classify_step(step_dir, layout, now, stale_h):
+    names = os.listdir(step_dir)           # raises if the step dir is unreadable
     fl = layout["flags"]
-    flag = {k: mtime(os.path.join(step_dir, name)) for k, name in fl.items()}
-    log, log_m = newest_log(step_dir, layout["log_glob"])
-    tail = read_tail(log, int(layout["tail_bytes"])) if log else None
+    flag = {k: (mtime(os.path.join(step_dir, name)) if name in names else None)
+            for k, name in fl.items()}
+    log, log_m = newest_log(step_dir, names, layout["log_glob"])
+    started = flag["start"]
+    notes = []
+
+    # retry semantics: terminal flags older than START belong to an earlier attempt
+    overridden = []
+    if started is not None:
+        for k in ("failed", "done", "end"):
+            if flag[k] is not None and flag[k] < started:
+                overridden.append(fl[k])
+                flag[k] = None
+    if overridden:
+        notes.append("START newer than %s: old flag(s) overridden, treated as a new attempt"
+                     % "/".join(overridden))
+    # a log older than START is from an earlier attempt: do not judge by its tail
+    log_current = log is not None and (started is None or log_m >= started)
+    tail = read_tail(log, int(layout["tail_bytes"])) if log_current else None
     normal = bool(tail and re.search(layout["normal_regex"], tail))
     err_m = re.search(layout["error_regex"], tail, re.I) if tail else None
     error = bool(err_m) and not normal
 
     if log is None:
         hint = "no log"
+    elif not log_current:
+        hint = "log predates START (earlier attempt), tail ignored"
     elif normal:
         hint = "ORCA TERMINATED NORMALLY"
     elif error:
         line = tail[tail.rfind("\n", 0, err_m.start()) + 1:].split("\n", 1)[0].strip()
         hint = "error: " + line[:160]
     else:
-        lines = [l.strip() for l in tail.splitlines() if l.strip()]
+        lines = [l.strip() for l in (tail or "").splitlines() if l.strip()]
         hint = "last: " + (lines[-1][:160] if lines else "(empty)")
 
-    started, ended = flag["start"], flag["end"]
+    ended = flag["end"]
     if flag["failed"] is not None or error:
         state = "failed"
     elif flag["done"] is not None:
@@ -188,11 +217,11 @@ def classify_step(step_dir, layout, now, stale_h):
     elif ended is not None:
         state = "done" if normal else "unknown"
         if state == "done":
-            hint += " (END without DONE flag)"
+            notes.append("END without DONE flag")
         else:
-            hint += " (END without DONE/FAILED and no normal termination)"
+            notes.append("END without DONE/FAILED and no normal termination")
     elif started is not None:
-        ref = log_m if log_m is not None else started
+        ref = log_m if log_current else started
         state = "stale" if (now - ref) / 3600.0 > stale_h else "running"
     elif flag["waiting"] is not None:
         state = "waiting"
@@ -201,24 +230,44 @@ def classify_step(step_dir, layout, now, stale_h):
     if state == "failed" and ended is None:
         ended = flag["failed"] if flag["failed"] is not None else log_m
     if flag["waiting"] is not None and started is not None:
-        hint += " (WAITING flag ignored: START present)"
+        notes.append("WAITING flag ignored: START present")
+    if notes:
+        hint += " (" + "; ".join(notes) + ")"
     return {"state": state, "started": started, "ended": ended,
             "log": log, "log_m": log_m, "hint": hint}
 
 
-def scan(root, layout, now, stale_h, expected_items, overdue_factor):
+def unreadable_entry(job, step, exc):
+    return {"job": job, "step": step, "state": "unreadable",
+            "started_utc": None, "ended_utc": None, "last_log_mtime_utc": None,
+            "log_file": None, "age_h": None, "expected_h": None, "overdue": False,
+            "log_tail_hint": "unreadable: %s" % exc, "error": "%s: %s" % (type(exc).__name__, exc)}
+
+
+def scan(root, layout, now, stale_h, expected_items, overdue_factor, warnings):
     step_re = re.compile(layout["step_dir_regex"])
     steps, jobs = [], []
     for job in sorted(os.listdir(root)):
         jdir = os.path.join(root, job)
-        if job.startswith(".") or not os.path.isdir(jdir):
+        try:
+            if job.startswith(".") or not os.path.isdir(jdir):
+                continue
+            step_names = sorted(s for s in os.listdir(jdir)
+                                if step_re.search(s) and os.path.isdir(os.path.join(jdir, s)))
+            job_done = mtime(os.path.join(jdir, layout["job_done"])) is not None
+        except OSError as exc:
+            warnings.append("job %s unreadable: %s" % (job, exc))
+            jobs.append({"job": job, "job_done": None, "n_steps": None, "error": str(exc)})
+            steps.append(unreadable_entry(job, None, exc))
             continue
-        step_names = sorted(s for s in os.listdir(jdir)
-                            if step_re.search(s) and os.path.isdir(os.path.join(jdir, s)))
-        job_done = os.path.exists(os.path.join(jdir, layout["job_done"]))
         jobs.append({"job": job, "job_done": job_done, "n_steps": len(step_names)})
         for step in step_names:
-            c = classify_step(os.path.join(jdir, step), layout, now, stale_h)
+            try:
+                c = classify_step(os.path.join(jdir, step), layout, now, stale_h)
+            except OSError as exc:
+                warnings.append("step %s/%s unreadable: %s" % (job, step, exc))
+                steps.append(unreadable_entry(job, step, exc))
+                continue
             age_h = None
             if c["started"] is not None:
                 end = c["ended"] if c["state"] in ("done", "failed", "unknown") and c["ended"] else now
@@ -267,12 +316,13 @@ def load_prev(path, warnings):
 
 def diff_states(prev, steps):
     old = {}
-    if prev:
-        for s in prev.get("steps", []):
-            old[(s.get("job"), s.get("step"))] = (s.get("state"), bool(s.get("overdue")))
+    if prev and isinstance(prev.get("steps"), list):
+        for s in prev["steps"]:
+            if isinstance(s, dict):
+                old[(s.get("job"), s.get("step"))] = (s.get("state"), bool(s.get("overdue")))
     new = {(s["job"], s["step"]): (s["state"], s["overdue"]) for s in steps}
     changes = []
-    for key in sorted(set(old) | set(new)):
+    for key in sorted(set(old) | set(new), key=lambda k: (str(k[0]), str(k[1]))):
         o, n = old.get(key), new.get(key)
         if o == n:
             continue
@@ -324,7 +374,11 @@ def main(argv=None):
         prev_seq = 0
         warnings.append("state-file heartbeat_seq not an integer; restarting at 1")
 
-    steps, jobs = scan(args.root, layout, now, args.stale_hours, expected, args.overdue_factor)
+    try:
+        steps, jobs = scan(args.root, layout, now, args.stale_hours, expected, args.overdue_factor, warnings)
+    except OSError as exc:   # JOBS_ROOT itself unreadable
+        sys.stderr.write("lane_status: error: cannot list JOBS_ROOT %s: %s\n" % (args.root, exc))
+        return 2
     counts = {s: 0 for s in STATES}
     for s in steps:
         counts[s["state"]] += 1

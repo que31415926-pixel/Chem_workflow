@@ -138,5 +138,63 @@ class TestLaneStatus(unittest.TestCase):
         self.assertEqual(self.steps(st)["jobC/01_opt"]["state"], "stale")
 
 
+    def test_retry_overrides_old_flags(self):
+        r = self.root
+        touch(os.path.join(r, "jobD/01_opt/FAILED"), 20)
+        touch(os.path.join(r, "jobD/01_opt/opt.out"), 20.5, ERROR_TAIL)   # old attempt's log
+        touch(os.path.join(r, "jobD/01_opt/START"), 0.5)                  # retry started
+        touch(os.path.join(r, "jobD/02_freq/DONE"), 30)
+        touch(os.path.join(r, "jobD/02_freq/END"), 30)
+        touch(os.path.join(r, "jobD/02_freq/START"), 1)
+        touch(os.path.join(r, "jobD/02_freq/freq.out"), 0.2, RUNNING_TAIL)
+        touch(os.path.join(r, "jobD/03_sp/START"), 10)                    # retry gone stale
+        touch(os.path.join(r, "jobD/03_sp/FAILED"), 12)
+        touch(os.path.join(r, "jobD/04_ok/START"), 3)                     # normal (flags newer)
+        touch(os.path.join(r, "jobD/04_ok/FAILED"), 2)
+        s = self.steps(self.run_scan())
+        self.assertEqual(s["jobD/01_opt"]["state"], "running")
+        self.assertIn("overridden", s["jobD/01_opt"]["log_tail_hint"])
+        self.assertIn("log predates START", s["jobD/01_opt"]["log_tail_hint"])
+        self.assertEqual(s["jobD/02_freq"]["state"], "running")
+        self.assertIn("DONE", s["jobD/02_freq"]["log_tail_hint"])
+        self.assertEqual(s["jobD/03_sp"]["state"], "stale")
+        self.assertEqual(s["jobD/04_ok"]["state"], "failed")
+
+    def test_unreadable_dirs_do_not_crash_scan(self):
+        import io
+        import contextlib
+        import lane_status
+        bad_job = os.path.join(self.root, "jobB")
+        bad_step = os.path.join(self.root, "jobC", "01_opt")
+        real_listdir = os.listdir
+
+        def fake_listdir(path):
+            if os.path.abspath(path) in (bad_job, bad_step):
+                raise PermissionError(13, "Permission denied", path)
+            return real_listdir(path)
+
+        lane_status.os.listdir = fake_listdir
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                rc = lane_status.main(["--root", self.root, "--node", "n", "--out", self.out])
+        finally:
+            lane_status.os.listdir = real_listdir
+        self.assertEqual(rc, 0)
+        st = load_json(self.out)
+        s = {(x["job"], x["step"]): x for x in st["steps"]}
+        self.assertEqual(s[("jobB", None)]["state"], "unreadable")
+        self.assertIn("Permission denied", s[("jobB", None)]["error"])
+        self.assertEqual(s[("jobC", "01_opt")]["state"], "unreadable")
+        self.assertEqual(s[("jobA", "01_opt")]["state"], "done")      # rest scanned normally
+        self.assertEqual(s[("jobC", "02_freq")]["state"], "queued")
+        self.assertEqual(st["counts"]["unreadable"], 2)
+        self.assertEqual(len(st["warnings"]), 2)
+
+    def test_state_file_with_garbage_steps(self):
+        write_json(self.out, {"schema": "lane-status/1", "heartbeat_seq": 4, "steps": [1, "x", None]})
+        st = self.run_scan()
+        self.assertEqual(st["heartbeat_seq"], 5)
+
+
 if __name__ == "__main__":
     unittest.main()

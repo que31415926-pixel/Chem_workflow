@@ -2,9 +2,15 @@
 
 Four changes taken from the code audit (`repo_audit`, items B1, B6, B7, C-vii, C-ix, D3, D5, D6) and the lessons list (`MASTER_lessons`, items A-05, A-08, A-10, G-02, K-13). Each one has tests. Only D5 is a breaking change.
 
+> **Before merging D5:** finish one of the following first, and record it in the PR description.
+> 1. Audit the private scripts for `import chemflow` / `from chemflow` / `chemflow2` (read-only grep) and show that no frozen pipeline (for example the K2 analysis) uses the vendored `equilibrium.py` defaults; **or**
+> 2. Pin the ChemFlow commit used by every freeze point in the private `ops/PINS.md` (commit sha plus install method, non-editable).
+>
+> Otherwise a frozen script that relied on the old defaults would fail on replay, or would silently pick up new behaviour (red-team review M11).
+
 | # | Change | Breaking? |
 |---|---|---|
-| D6 | Leak guard for the repository: `.gitignore` patterns, a pre-commit scanner and its installer | No (new opt-in hook) |
+| D6 | Leak guard: `.gitignore` patterns, a pre-commit scanner (fail closed) and its installer, plus a GitHub Actions check on every PR and push | No (new hook and new CI check) |
 | D5 | The equilibrium solver no longer has the default H2 standard state or the default borane charge | **Yes**: a recipe without these fields now raises an error |
 | D3 | ORCA log parser: convergence is judged per optimization block; the parser now reads DLPNO/CC energy components and the T/P that belong to each Gibbs energy | No: new observation keys; logs whose optimization did not converge are now rejected, as they should have been |
 | — | This file | — |
@@ -13,39 +19,65 @@ Four changes taken from the code audit (`repo_audit`, items B1, B6, B7, C-vii, C
 
 ## D6 — repository leak guard (repo_audit C-ix, D6; MASTER_lessons G-02, K-13)
 
-**Why.** Unpublished K3 results were pushed to this public repository once already. A push like that cannot be undone, because the data stays in git history. The old root `.gitignore` did not cover ORCA logs, archives, run receipts, cloud profiles or budget ledgers. `batch fetch` and `cloud_setup` write to any path the user gives, so their output could be swept into a commit by `git add .`.
+**Why.** Unpublished K3 results were pushed to this public repository once already. A push like that cannot be undone, because the data stays in git history. The old root `.gitignore` did not cover ORCA logs, archives, run receipts, cloud profiles or budget ledgers. `batch fetch` and `cloud_setup` write to any path the user gives, so their output could be swept into a commit by `git add .`. A local hook alone is not enough: it has to be installed by hand in every clone, some clients skip hooks, and `--no-verify` turns it off. So the same scanner also runs in CI.
 
 **What changed.**
-- Root `.gitignore`: added `*.out *.tgz values.json chemflow-result.json submission.json cloud-*.json ledger*.json settlement_*.json profile*.json budget-policy*.json evidence*/ *.densities *.uco *.uno *.qro`. `*.gbw` was already listed, and the existing rules are kept. The two tracked templates `v2/examples/*.example.json` are let through again with a `!` rule. A check with `git ls-files | git check-ignore --stdin --no-index` finds no tracked file hidden by the new rules.
-- `tools/precommit_guard.sh` (bash, `set -euo pipefail`, written for macOS bash 3.2) scans the **staged** blobs and rejects:
-  - any file over 50 MB (set `PRECOMMIT_MAX_BYTES` to change the limit);
-  - `*.out`, `*.gbw` and `*.tgz` files;
+- **Root `.gitignore`.** Added `*.out *.tgz values.json chemflow-result.json submission.json cloud-*.json ledger*.json settlement_*.json profile*.json budget-policy*.json evidence*/ *.densities *.uco *.uno *.qro`. `*.gbw` and `.env` were already listed, and the existing rules are kept. The two tracked templates `v2/examples/*.example.json` are let through again with a `!` rule. A check with `git ls-files | git check-ignore --stdin --no-index` finds no tracked file hidden by the new rules.
+- **`tools/precommit_guard.sh`** (bash, `set -euo pipefail`, written for macOS bash 3.2).
+  - **Hook mode** (no arguments) scans the staged blobs.
+  - **`--range BASE..HEAD`** (`...` also works) scans every commit in `merge-base(BASE,HEAD)..HEAD` separately. A file that was added and removed again inside the range, and therefore still sits in history, is caught too. A BASE of 40 zeros scans all of HEAD.
+  - Files come from `git diff-index` / `git diff-tree -z --raw --no-renames --diff-filter=ACMRT`, so type changes (T) are included. Blobs are read **by object id**, never as `<rev>:<path>`. A file name such as `0:key.txt` used to be read as "stage 0 of key.txt" and slipped through; that is fixed. Names containing spaces, colons, CJK characters, newlines or glob characters are handled.
+  - **Fail closed:** a blob that cannot be read counts as a rejection, and a git or grep error stops the scan with exit status 2.
+- **What the guard rejects:**
+  - any file over 50 MB (`PRECOMMIT_MAX_BYTES`);
+  - `*.out`, `*.gbw` and `*.tgz`, compared case-insensitively (`.OUT` and `.Gbw` are caught);
   - file names containing `ledger`, `settlement`, `budget-policy`, `account-proof` or `cloud.json`;
-  - content with a PEM private-key header or a JSON private-key field.
+  - content containing any of the following: a PEM or PGP private-key block header (including `... PRIVATE KEY BLOCK`), a JSON private-key field, a GitHub token (`ghp_` and the other `gh?_` prefixes, `github_pat_`), an AWS `AKIA` key, a Google `AIza` key or a Slack `xox?-` token;
+  - **any file with an ORCA output signature** (the program banner or the normal-termination line), whatever its extension. Renaming a log to `.log` or `.txt` no longer gets it through.
 
-  The script builds its own regexes by joining string pieces, so committing the script itself does not trigger it.
-- `.precommit-allowlist` holds reviewed false positives, one path or glob per line, with `#` for comments. An entry skips the name, extension and content checks. The size limit still applies. The repository ships one entry, for `v2/examples/*.example.json`.
-- `tools/install_precommit.sh [--force]` installs a small `.git/hooks/pre-commit` wrapper that runs the guard from the working tree. Later edits to the guard therefore take effect without reinstalling. Without `--force`, the installer will not overwrite a hook it did not write; with `--force`, it keeps the old hook as `pre-commit.bak`. It stops with an error if `core.hooksPath` is set.
+  All of these patterns are built by joining string pieces, so the script, its tests and this document do not trigger them.
+- **`.precommit-allowlist`**: one glob per line (`*` also matches `/`).
+  - `<glob>` skips the name, extension and all content checks.
+  - `orca:<glob>` skips only the ORCA-signature check. It is used for parsers and synthetic fixtures, which still get the key and token checks.
+  - The size limit always applies.
+  - The copy that counts is the one being committed: the staged copy in hook mode, HEAD's copy in range mode. An unstaged edit has no effect. Any change to the allowlist prints a WARNING, so reviewers see it.
+  - The repository ships entries for `v2/examples/*.example.json` and `orca:` entries for the existing ORCA parsers and test logs: `chemflow/qm.py`, the vendored `qm.py`, `v2/chemflow2/worker.py`, the Dockerfile self-check, `check_toolchain.py`, the test files, and the `opskit` parser and fixtures.
+- **`tools/install_precommit.sh [--force]`**
+  - Works from any subdirectory. It changes to the top level and resolves `git rev-parse --git-path hooks` to an absolute path. Before this fix, running it from a subdirectory installed the hook outside the repository.
+  - Stops with an explanation if `core.hooksPath` is set.
+  - Without `--force`, it will not overwrite a hook it did not write; with `--force`, it keeps the old hook as `pre-commit.bak`.
+  - The installed wrapper runs the guard from the working tree. On a branch that has no guard, it refuses the commit and tells you to use `--no-verify` after checking the staged files by hand.
+- **`.github/workflows/leak-guard.yml`** runs on `pull_request` and `push`.
+  - It is read-only (`permissions: contents: read`, `persist-credentials: false`) and uses no secrets.
+  - It checks out the full history (`fetch-depth: 0`) and runs `tools/precommit_guard.sh --range base..head`.
+  - For a PR, base is the PR's base sha and head is the test merge commit. For a push, base is `before`; for a new branch or a force-push, it falls back to the merge-base with the default branch.
+  - **Make this a required check for the default branch** in the repository settings. This takes a repository admin.
 
-**Impact and migration.** No runtime code changed. Each clone has to install the hook once:
+**Impact and migration.** No runtime code changed.
+- Each clone installs the hook once with `bash tools/install_precommit.sh`.
+- Real results belong in `runs/`, in `private/` or in the private results repository.
+- For a false positive you have reviewed, add an allowlist entry with a comment (`orca:` if only the ORCA check is wrong).
+- Bootstrapping: the allowlist entries take effect from the commit that contains them. If your clone ran a guard before this change, the first commit of these files may need to include the allowlist itself.
+- `git commit --no-verify` skips only the local hook. CI still runs.
 
-```bash
-bash tools/install_precommit.sh
-```
+**Tests.** `tests/test_precommit_guard.py` (root suite, 37 tests). Each test sets up a temporary git repository, installs the hook and runs real `git commit`s, or runs the guard with `--range`. The tests cover:
+- the size limit, the extension check (case-insensitive) and the sensitive file names;
+- PEM, PGP, JSON private-key fields and GitHub tokens (`ghp_`, `github_pat_`); a bare token prefix in prose passes;
+- ORCA banner and termination-line detection under other extensions, and the `orca:` allowlist, which still enforces the key checks;
+- awkward names: `0:key.txt` and a 60 MB `1:big.bin`; names with spaces, colons, CJK characters and newlines; a glob-like name `a?` next to a symlink `a1`;
+- a symlink-to-file type change (T);
+- an unreadable blob (fail closed);
+- the allowlist, including its warning, the fact that an unstaged edit has no effect, and the fact that it never lifts the size limit;
+- deleting a flagged file is allowed;
+- the installer: a foreign hook, a subdirectory install, `core.hooksPath`;
+- the wrapper when the guard is missing;
+- range mode: a clean range passes; a secret added and removed inside the range is caught; size and name checks; HEAD's allowlist with its warning; a zero base; a bad revision gives exit status 2;
+- the ignore rules; the current tree passes its own guard; the workflow is read-only and calls the guard.
 
-Real results belong in `runs/`, in `private/` or in the private results repository. If a file you have reviewed is wrongly flagged, add it to `.precommit-allowlist` and explain why in a comment. `git commit --no-verify` skips the hook. Use it only after checking that nothing private is staged.
-
-**Tests.** `tests/test_precommit_guard.py` (root suite, 14 tests). Each test sets up a temporary git repository, installs the hook and runs real `git commit`s. The tests check that:
-- a 60 MB file is rejected, and an allowlist entry does not lift the size limit;
-- `x.out`, `*.gbw` and `*.tgz` files are rejected;
-- every sensitive file name in the list is rejected;
-- a PEM header or a JSON private-key field in the content is rejected;
-- the allowlist works;
-- an ordinary `.py` file passes, and deleting a flagged file is allowed;
-- the installer refuses to replace a foreign hook unless `--force` is given;
-- in this checkout, every new pattern is ignored and no tracked file is ignored.
-
-**Not done here (still open from D6).** `batch fetch` and `cloud_setup` still accept an output path inside the git work tree without a warning.
+**Not done here (still open from D6).**
+- `batch fetch` and `cloud_setup` still accept an output path inside the git work tree without a warning.
+- New `.xyz`/`.inp`/`.hess`/`.csv`/`.xlsx` files are not yet limited to whitelisted directories (review S2-10, suggestion 2).
+- There is no private list of project-specific forbidden words yet.
 
 ---
 
@@ -62,7 +94,7 @@ File: `v2/vendor/chemflow-v1/chemflow/equilibrium.py`.
 - The output report shows the declared standard state. It no longer fills in a default.
 - The recipe must give either `borane_M` or `borane_equivalents`. If it gives neither, `ValueError` explains both fields. Giving both is still an error.
 
-**Impact (breaking).** Any recipe that relied on either default now stops with an error, at plan validation (`runner` calls `solve`) and at run time. No recipe in this repository, including `projects/*/examples`, `v2/examples` and the tests, called the solver, so there were no examples to update. Private recipes and frozen analyses must be updated, or pinned to the old ChemFlow commit (see the red-team review, item M11, on pinning the version before D5 is merged).
+**Impact (breaking).** Any recipe that relied on either default now stops with an error, at plan validation (`runner` calls `solve`) and at run time. No recipe in this repository, including `projects/*/examples`, `v2/examples` and the tests, called the solver, so there were no examples to update. Private recipes and frozen analyses must be updated, or pinned to the old ChemFlow commit. **Do not merge D5 before the import audit or the `ops/PINS.md` pin described at the top of this file is done.**
 
 **Migration.** To keep exactly the old numbers, write the old defaults out explicitly:
 
@@ -102,7 +134,7 @@ File: `v2/chemflow2/worker.py`, function `read_orca_log`. `verify_orca` is uncha
 - (a) Convergence is now judged per optimization block. These events are matched case-insensitively and tolerate extra whitespace, and the last one wins:
   - `GEOMETRY OPTIMIZATION CYCLE 1` sets the state to False (a new block starts; cycle 10 and later do not count);
   - `THE OPTIMIZATION HAS CONVERGED` sets it to True;
-  - any `did not converge` or `has not converged` sets it to False. This matching is broad on purpose: a false "not converged" is rejected and can be inspected, while a false "converged" would be accepted silently.
+  - any `did not converge` or `has not converged` sets it to False. This matching is broad on purpose: a false "not converged" is rejected and can be inspected, while a false "converged" would be accepted silently. One consequence: in an opt or ts task, any later line containing "did not converge", even after the HURRAY banner (for example a CP-SCF warning in an Opt+Freq job), makes the task fail. Check this on a real Opt+Freq log.
 
   For ScanTS logs, the TS segment starts a new block. The result is therefore True only if the TS segment itself converged.
 - (b) New observation keys hold the last occurrence of each value:

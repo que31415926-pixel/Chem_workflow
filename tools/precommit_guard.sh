@@ -2,56 +2,117 @@
 # precommit_guard.sh -- refuse commits that would leak results or secrets into
 # this public repository (repo_audit C-ix / D6; MASTER_lessons G-02, K-13).
 #
-# Scans the files staged for commit (git diff --cached) and rejects:
-#   * any file larger than PRECOMMIT_MAX_BYTES (default 50 MB = 52428800 bytes);
-#   * ORCA outputs and archives: *.out, *.gbw, *.tgz;
-#   * file names containing ledger, settlement, budget-policy, account-proof
-#     or cloud.json (budget ledgers, settlement backups, cloud profiles);
-#   * contents containing a PEM private-key header or a JSON private-key
-#     field (service-account key files).
+# Usage:
+#   precommit_guard.sh                    scan the files staged for commit
+#                                         (pre-commit hook mode)
+#   precommit_guard.sh --range BASE..HEAD scan every file added, modified or
+#                                         type-changed by each commit in
+#                                         merge-base(BASE,HEAD)..HEAD
+#                                         (CI / pull-request mode; BASE may be
+#                                         the all-zero sha = scan all of HEAD)
 #
-# False positives: list the path or a glob (one per line, # comments allowed)
-# in .precommit-allowlist at the repository root. An allowlisted file skips the
-# name, extension and content checks; the size limit always applies.
+# A blob is rejected when it
+#   * is larger than PRECOMMIT_MAX_BYTES (default 50 MB = 52428800 bytes);
+#   * is named *.out, *.gbw or *.tgz (case-insensitive);
+#   * has a name containing ledger, settlement, budget-policy, account-proof or
+#     cloud.json (case-insensitive);
+#   * contains a PEM/PGP private-key block header, a JSON private-key field or
+#     a token (GitHub ghp_/gho_/ghu_/ghs_/ghr_/github_pat_, AWS AKIA, Google
+#     AIza, Slack xox?-);
+#   * contains an ORCA output signature (the program banner or the normal
+#     termination line), whatever its extension.
+# Fail closed: a blob that cannot be read is a rejection, and any git error
+# while listing files aborts with exit status 2.
+#
+# Allowlist: .precommit-allowlist at the repository root, one glob per line
+# (* also matches /), # comments allowed.
+#   <glob>        exempt from the name, extension and all content checks;
+#   orca:<glob>   exempt from the ORCA-signature check only (parsers, synthetic
+#                 test fixtures).
+# The size limit always applies. The allowlist that counts is the one being
+# committed: the staged copy in hook mode, HEAD's copy in --range mode (an
+# unstaged edit has no effect); a change to it is reported as a warning so
+# that reviewers see it.
 # Bypass once (think twice, the repository is public): git commit --no-verify
 #
 # Install as a hook with tools/install_precommit.sh.
 # Written for bash 3.2 (macOS /bin/bash): no associative arrays, no mapfile,
-# no ${var,,}.
+# no ${var,,}, no [[ =~ ]].
 set -euo pipefail
 
 max_bytes="${PRECOMMIT_MAX_BYTES:-52428800}"
+zero_sha="0000000000000000000000000000000000000000"
 
-root="$(git rev-parse --show-toplevel)"
-allowlist_file="$root/.precommit-allowlist"
+die() {
+    printf 'precommit_guard: ERROR %s\n' "$1" >&2
+    exit 2
+}
 
-# Content patterns are assembled from pieces so that this script (and any
-# document quoting it) does not match its own patterns.
+mode="staged"
+range=""
+if [ $# -gt 0 ]; then
+    if [ "$1" = "--range" ] && [ $# -eq 2 ]; then
+        mode="range"
+        range="$2"
+    else
+        echo "usage: $0 [--range BASE..HEAD]" >&2
+        exit 2
+    fi
+fi
+
+root="$(git rev-parse --show-toplevel)" || die "not inside a git work tree"
+cd "$root"
+empty_tree="$(git hash-object -t tree /dev/null)" || die "cannot compute the empty tree"
+
+tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/precommit_guard.XXXXXX")" || die "cannot create a temporary directory"
+trap 'rm -rf "$tmpdir"' EXIT
+blob="$tmpdir/blob"
+listing="$tmpdir/listing"
+allowlist_copy="$tmpdir/allowlist"
+
+# --- patterns, assembled from pieces so that this script and documents that
+# quote it do not match their own patterns ---------------------------------
 dashes='-----'
-pem_re="${dashes}BEGIN ([A-Z0-9]+ )*PRIVATE KEY${dashes}"
+pem_re="${dashes}BEGIN ([A-Z0-9]+ )*PRIVATE KEY( BLOCK)?${dashes}"
 quote='"'
-key_field="private""_key"
-json_key_re="${quote}${key_field}${quote}[[:space:]]*:"
+json_key_re="${quote}private""_key${quote}[[:space:]]*:"
+gh="g""h"
+token_re="(${gh}[pousr]_[A-Za-z0-9]{36}|git""hub_pat_[A-Za-z0-9_]{20,}|AK""IA[0-9A-Z]{16}|AI""za[0-9A-Za-z_-]{35}|xo""x[baprs]-[0-9A-Za-z-]{10,})"
+sp='[[:space:]]+'
+orca_banner_re="\\*${sp}O${sp}R${sp}C${sp}A${sp}\\*"
+orca_end_re="OR""CA TERMINATED${sp}NORMALLY"
 
-allow_patterns=()
-if [ -f "$allowlist_file" ]; then
+# --- allowlist -------------------------------------------------------------
+allow_all=()
+allow_orca=()
+
+load_allowlist() {
+    # load_allowlist OBJECT  (":path" = staged copy, "rev:path" = committed copy;
+    # the path is fixed, so the "<rev>:<path>" form is safe here)
+    local cr line
+    cr="$(printf '\r')"
+    : > "$allowlist_copy"
+    if git cat-file -e "$1" 2>/dev/null; then
+        git cat-file blob "$1" > "$allowlist_copy" || die "cannot read allowlist $1"
+    fi
     while IFS= read -r line || [ -n "$line" ]; do
-        # strip CR (files edited on Windows) and surrounding whitespace
-        line="${line%$'\r'}"
+        line="${line%"$cr"}"
         line="${line#"${line%%[![:space:]]*}"}"
         line="${line%"${line##*[![:space:]]}"}"
         case "$line" in
             ''|'#'*) continue ;;
+            orca:*) allow_orca+=("${line#orca:}") ;;
+            *) allow_all+=("$line") ;;
         esac
-        allow_patterns+=("$line")
-    done < "$allowlist_file"
-fi
+    done < "$allowlist_copy"
+}
 
-is_allowed() {
+matches_any() {
+    # matches_any PATH PATTERN... ; unquoted $pattern on purpose: glob match
     local path="$1" pattern
-    # "${arr[@]+...}" keeps bash 3.2 quiet under set -u when the array is empty
-    for pattern in ${allow_patterns[@]+"${allow_patterns[@]}"}; do
-        # shellcheck disable=SC2254  # unquoted on purpose: glob match
+    shift
+    for pattern in "$@"; do
+        # shellcheck disable=SC2254
         case "$path" in
             $pattern) return 0 ;;
         esac
@@ -65,53 +126,150 @@ report() {
     violations=$((violations + 1))
 }
 
-while IFS= read -r -d '' path; do
-    # Size of the staged blob, not of the working-tree copy.
-    size="$(git cat-file -s ":$path" 2>/dev/null || echo 0)"
+# content_has REGEX -> 0 match, 1 no match; a grep error is fatal (fail closed)
+content_has() {
+    local rc=0
+    LC_ALL=C grep -aqE -e "$1" "$blob" || rc=$?
+    if [ "$rc" -gt 1 ]; then
+        die "grep failed while scanning a blob"
+    fi
+    return "$rc"
+}
+
+# check_entry NEW_MODE NEW_SHA PATH LABEL
+check_entry() {
+    local nmode="$1" nsha="$2" path="$3" label="$4" size base
+    case "$nmode" in
+        160000) return 0 ;;   # submodule gitlink: no blob in this repository
+    esac
+    # Read by object id, never by "<rev>:<path>": a path such as "0:key" would
+    # otherwise be parsed as a stage number.
+    if ! size="$(git cat-file -s "$nsha" 2>/dev/null)"; then
+        report "$label" "cannot read blob $nsha (fail closed)"
+        return 0
+    fi
+    case "$size" in
+        ''|*[!0-9]*) report "$label" "unreadable blob size (fail closed)"; return 0 ;;
+    esac
     if [ "$size" -gt "$max_bytes" ]; then
-        report "$path" "staged size $size bytes exceeds limit $max_bytes bytes"
-        continue
+        report "$label" "size $size bytes exceeds limit $max_bytes bytes"
+        return 0
     fi
-
-    if is_allowed "$path"; then
-        continue
+    if matches_any "$path" ${allow_all[@]+"${allow_all[@]}"}; then
+        return 0
     fi
-
-    base="$(basename "$path" | tr '[:upper:]' '[:lower:]')"
+    base="$(printf '%s' "${path##*/}" | tr '[:upper:]' '[:lower:]')"
     case "$base" in
         *.out|*.gbw|*.tgz)
-            report "$path" "computation output/archive (*.out, *.gbw, *.tgz) must not be committed"
-            continue ;;
+            report "$label" "computation output/archive (*.out, *.gbw, *.tgz) must not be committed"
+            return 0 ;;
     esac
     case "$base" in
         *ledger*|*settlement*|*budget-policy*|*account-proof*|*cloud.json)
-            report "$path" "file name looks like a budget ledger, settlement, account proof or cloud profile"
-            continue ;;
+            report "$label" "file name looks like a budget ledger, settlement, account proof or cloud profile"
+            return 0 ;;
     esac
+    if ! git cat-file blob "$nsha" > "$blob" 2>/dev/null; then
+        report "$label" "cannot read blob content (fail closed)"
+        return 0
+    fi
+    if content_has "$pem_re"; then
+        report "$label" "contains a private-key block header"
+        return 0
+    fi
+    if content_has "$json_key_re"; then
+        report "$label" "contains a JSON private-key field"
+        return 0
+    fi
+    if content_has "$token_re"; then
+        report "$label" "contains an access token (GitHub/AWS/Google/Slack pattern)"
+        return 0
+    fi
+    if ! matches_any "$path" ${allow_orca[@]+"${allow_orca[@]}"}; then
+        if content_has "$orca_banner_re" || content_has "$orca_end_re"; then
+            report "$label" "looks like ORCA output (banner or termination line); results belong in the private repository"
+            return 0
+        fi
+    fi
+    return 0
+}
 
-    # Content scan of the staged blob (symlinks and submodules are skipped).
-    mode="$(git ls-files -s -- "$path" | awk '{print $1; exit}')"
-    case "$mode" in
-        100644|100755) ;;
-        *) continue ;;
+# scan_listing PREFIX : read raw diff records (-z) from $listing
+scan_listing() {
+    local prefix="$1" meta path omode nmode osha nsha status
+    while IFS= read -r -d '' meta; do
+        IFS= read -r -d '' path || die "truncated diff listing"
+        meta="${meta#:}"
+        read -r omode nmode osha nsha status <<EOF_META
+$meta
+EOF_META
+        case "$status" in
+            A*|C*|M*|R*|T*) ;;
+            *) continue ;;
+        esac
+        check_entry "$nmode" "$nsha" "$path" "$prefix$path"
+    done < "$listing"
+}
+
+allowlist_warning() {
+    printf 'precommit_guard: WARNING .precommit-allowlist is changed by %s; review the new exemptions\n' "$1" >&2
+}
+
+short() {
+    printf '%s' "${1%"${1#???????}"}"
+}
+
+if [ "$mode" = "staged" ]; then
+    if git rev-parse --verify -q HEAD >/dev/null; then
+        parent="HEAD"
+    else
+        parent="$empty_tree"
+    fi
+    load_allowlist ":.precommit-allowlist"
+    git diff-index --cached -z --no-renames --diff-filter=ACMRT "$parent" > "$listing" \
+        || die "git diff-index failed"
+    scan_listing ""
+    if ! git diff-index --cached --quiet "$parent" -- .precommit-allowlist; then
+        allowlist_warning "this commit"
+    fi
+else
+    case "$range" in
+        *..*) ;;
+        *) die "--range expects BASE..HEAD" ;;
     esac
-    # Process substitution instead of a pipe: with pipefail, grep -q exiting
-    # early would SIGPIPE git cat-file and turn a match into a failure.
-    if LC_ALL=C grep -aqE -e "$pem_re" < <(git cat-file blob ":$path"); then
-        report "$path" "contains a private-key header"
-        continue
+    base="${range%%..*}"
+    head="${range##*..}"
+    { [ -n "$base" ] && [ -n "$head" ]; } || die "--range expects BASE..HEAD"
+    head="$(git rev-parse --verify -q "$head^{commit}")" || die "cannot resolve head of range $range"
+    load_allowlist "$head:.precommit-allowlist"
+    if [ "$base" = "$zero_sha" ]; then
+        # no base (new branch without history to compare): scan all of HEAD
+        git diff-tree -r -z --no-renames --diff-filter=ACMRT "$empty_tree" "$head" > "$listing" \
+            || die "git diff-tree failed"
+        scan_listing "$(short "$head"):"
+    else
+        base="$(git rev-parse --verify -q "$base^{commit}")" || die "cannot resolve base of range $range"
+        start="$(git merge-base "$base" "$head")" || start="$base"
+        commits="$tmpdir/commits"
+        git rev-list --reverse "$start..$head" > "$commits" || die "git rev-list failed"
+        # Each commit separately, so that a file added and removed again inside
+        # the range (and therefore still in history) is caught as well.
+        while IFS= read -r commit; do
+            git diff-tree -r -z --no-renames --no-commit-id --root --diff-filter=ACMRT "$commit" > "$listing" \
+                || die "git diff-tree failed for $commit"
+            scan_listing "$(short "$commit"):"
+        done < "$commits"
+        if ! git diff --quiet "$start" "$head" -- .precommit-allowlist; then
+            allowlist_warning "the range $range"
+        fi
     fi
-    if LC_ALL=C grep -aqE -e "$json_key_re" < <(git cat-file blob ":$path"); then
-        report "$path" "contains a JSON private-key field"
-        continue
-    fi
-done < <(git diff --cached --name-only --diff-filter=ACMR -z)
+fi
 
 if [ "$violations" -gt 0 ]; then
     {
-        printf 'precommit_guard: %d file(s) rejected; nothing was committed.\n' "$violations"
+        printf 'precommit_guard: %d file(s) rejected.\n' "$violations"
         printf 'Results belong in runs/, private/ or the private results repository.\n'
-        printf 'For a false positive add the path (or a glob) to .precommit-allowlist.\n'
+        printf 'For a reviewed false positive add the path (or a glob) to .precommit-allowlist.\n'
     } >&2
     exit 1
 fi

@@ -53,7 +53,7 @@ class TestDeviations(unittest.TestCase):
     def test_json_input(self):
         rc, so, se = run_tool("deviations.py", "add", "--file", self.reg, "--json", json.dumps({
             "stage": "K9", "tier": "B", "rule_ref": "PLAN §2", "change": "x", "quantified_impact": "0.01",
-            "science_changed": True, "decided_by": "claude"}))
+            "science_changed": False, "decided_by": "claude", "legacy_id": "DR-K9-01"}))
         self.assertEqual(rc, 0, se)
         rc, so, se = run_tool("deviations.py", "add", "--file", self.reg, "--json", json.dumps({
             "id": "DR-K9-0099", "stage": "K9", "tier": "B", "rule_ref": "r", "change": "x",
@@ -99,6 +99,9 @@ class TestDeviations(unittest.TestCase):
         rc, so, se = self.add(tier="A", science_changed="true")
         self.assertEqual(rc, 1)
         self.assertIn("science_changed", se)
+        rc, so, se = self.add(tier="B", science_changed="true", status="active")
+        self.assertEqual(rc, 1)
+        self.assertIn("must be tier C", se)
         rc, so, se = self.add(tier="C", decided_by="claude", status="proposed")  # proposal ok
         self.assertEqual(rc, 0, se)
         rc, so, se = self.add(tier="B", decided_by="auto", status="active", supersedes="DR-K9-0001")
@@ -124,7 +127,7 @@ class TestDeviations(unittest.TestCase):
             fh.write("1 %s\n" % deviations.next_hash(deviations.GENESIS, line))
         rc, so, _ = self.validate()
         self.assertEqual(rc, 1)
-        self.assertIn("cannot be tier A", so)
+        self.assertIn("science_changed=true must be tier C", so)
 
     def test_effective_view(self):
         self.add(rule_ref="PLAN §3", change="old rule tweak", status="active")          # 0001
@@ -185,6 +188,104 @@ class TestDeviations(unittest.TestCase):
         rc, so, se = run_tool("deviations.py", "pending", "--file", self.reg,
                               "--soft-timeout-h", "1", "--now", now)
         self.assertIn("已超过时限", so)
+
+
+    def test_cascade_cannot_bypass_tier_c(self):
+        # reviewer S1-1: user's tier-C decision, then proposal + approval by Claude
+        rc, so, se = self.add(tier="C", science_changed="true", decided_by="user", status="active")  # 0001
+        self.assertEqual(rc, 0, se)
+        rc, so, se = self.add(tier="B", decided_by="claude", status="proposed", supersedes="DR-K9-0001")
+        self.assertEqual(rc, 1)
+        self.assertIn("must itself be tier C", se)
+        rc, so, se = self.add(tier="C", decided_by="claude", status="proposed", supersedes="DR-K9-0001")  # 0002
+        self.assertEqual(rc, 0, se)
+        rc, so, se = self.add(tier="A", decided_by="claude", status="active", supersedes="DR-K9-0002")
+        self.assertEqual(rc, 1)
+        self.assertIn("tier-C", se)
+        # cascade through an already-replaced entry: C1 <- A2(user) <- A3(claude) is refused
+        rc, so, se = self.add(tier="C", decided_by="user", status="active", supersedes="DR-K9-0002")  # 0003
+        self.assertEqual(rc, 0, se)
+        rc, so, se = self.add(tier="A", decided_by="claude", status="active", supersedes="DR-K9-0003")
+        self.assertEqual(rc, 1)
+        self.assertIn("by cascade", se)
+        self.assertEqual(self.validate()[0], 0)
+
+    def test_hand_written_cascade_bypass_caught_by_validate(self):
+        rows = [
+            {"id": "DR-K9-0001", "tier": "C", "science_changed": True, "decided_by": "user",
+             "status": "active", "supersedes": []},
+            {"id": "DR-K9-0002", "tier": "B", "science_changed": False, "decided_by": "claude",
+             "status": "proposed", "supersedes": ["DR-K9-0001"]},
+            {"id": "DR-K9-0003", "tier": "A", "science_changed": False, "decided_by": "claude",
+             "status": "active", "supersedes": ["DR-K9-0002"]},
+        ]
+        h = deviations.GENESIS
+        with open(self.reg, "w") as fh, open(self.chain, "w") as ch:
+            for i, r in enumerate(rows, 1):
+                e = dict(r, ts_utc="2026-01-01T00:00:0%dZ" % i, stage="K9", rule_ref="r", change="c",
+                         quantified_impact="q")
+                line = deviations.serialize(e)
+                h = deviations.next_hash(h, line)
+                fh.write(line + "\n")
+                ch.write("%d %s\n" % (i, h))
+        rc, so, _ = self.validate()
+        self.assertEqual(rc, 1)
+        self.assertIn("must itself be tier C", so)
+        self.assertIn("tier-C", so)
+
+    def test_approval_cannot_downgrade(self):
+        self.add(tier="B", change="soft proposal", status="proposed")              # 0001
+        rc, so, se = self.add(tier="A", decided_by="auto", status="active", supersedes="DR-K9-0001")
+        self.assertEqual(rc, 1)
+        self.assertIn("lower tier", se)
+
+    def test_optional_fields_in_effective_view(self):
+        rc, so, se = self.add(status="active", rule_ref="PLAN §7", legacy_id="DR-K9-01",
+                              direction="conservative", first_result_seen_at="2026-01-02T03:04:05Z",
+                              source_ref="meeting notes 2026-01-02")
+        self.assertEqual(rc, 0, se)
+        e = self.lines()[0]
+        self.assertEqual(list(e.keys()), deviations.FIELDS + deviations.OPTIONAL_FIELDS)
+        rc, md, se = run_tool("deviations.py", "effective", "--file", self.reg)
+        self.assertIn("历史编号：DR-K9-01", md)
+        self.assertIn("方向：conservative", md)
+        self.assertIn("首次看到结果：2026-01-02T03:04:05Z", md)
+        self.assertIn("出处：meeting notes 2026-01-02", md)
+        rc, so, se = self.add(legacy_id="DR-K9-01")
+        self.assertEqual(rc, 1)
+        rc, so, se = self.add(first_result_seen_at="yesterday")
+        self.assertEqual(rc, 2)
+
+    def test_external_anchor(self):
+        self.add(change="one")
+        self.add(change="two")
+        rc, so, se = self.add(change="three")
+        self.assertIn("commit and push", se)
+        head = [l for l in se.splitlines() if "chain head" in l][0].split("chain head ")[1].split()[0]
+        rc, so, _ = run_tool("deviations.py", "validate", "--file", self.reg, "--expect-head", head[:16],
+                             "--min-entries", "3")
+        self.assertEqual(rc, 0, so)
+        # truncate register and chain together: the plain chain check passes ...
+        for path in (self.reg, self.chain):
+            with open(path) as fh:
+                keep = fh.readlines()[:-1]
+            with open(path, "w") as fh:
+                fh.writelines(keep)
+        self.assertEqual(self.validate()[0], 0)
+        # ... but the external anchors catch it
+        rc, so, _ = run_tool("deviations.py", "validate", "--file", self.reg, "--expect-head", head)
+        self.assertEqual(rc, 1)
+        self.assertIn("anchored chain head", so)
+        rc, so, _ = run_tool("deviations.py", "validate", "--file", self.reg, "--min-entries", "3")
+        self.assertEqual(rc, 1)
+
+    def test_add_refuses_when_chain_missing(self):
+        self.add(change="one")
+        os.remove(self.chain)
+        rc, so, se = self.add(change="two")
+        self.assertEqual(rc, 1)
+        self.assertIn("chain file", se)
+        self.assertFalse(os.path.exists(self.chain))
 
 
 if __name__ == "__main__":

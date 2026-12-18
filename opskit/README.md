@@ -19,6 +19,7 @@
 | `lane_status.py` | 只读 task 级作业状态扫描，写 status.json 和心跳 | H-10、H-11 | M2 |
 | `deviations.py` | 偏差（DR）append-only 登记，以及“当前有效偏差”视图 | B-04、B-05 | M5 |
 | `constraints_scan.py` | 给 prompt 加 CONSTRAINTS 头行，并扫描外部 agent 产物里的禁用模式 | H-03（J-01） | M1 |
+| `supervisor/` | 长时间计算的 30 分钟监督链：提示词、每轮流程、服务器守护脚本、镜像循环、部署/停作业模板（见 `supervisor/README.md`） | H-10、H-11、B-04 | M2、M5 |
 
 ---
 

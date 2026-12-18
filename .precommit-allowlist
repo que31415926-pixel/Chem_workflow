@@ -21,3 +21,6 @@ orca:v2/tests/test_*.py
 orca:opskit/*.py
 orca:opskit/README.md
 orca:opskit/examples/*
+
+# Supervisor job runner checks the ORCA normal-termination line to decide DONE/FAILED (source code only).
+orca:opskit/supervisor/server/*.sh

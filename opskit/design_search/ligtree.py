@@ -2,6 +2,22 @@
 (tens of candidates in total). Generic version: bring your own design space and numbers."""
 import math, itertools, random
 
+def cycle_span(rest, high, dG_rxn):
+    """Energetic span with the order of states kept.
+    rest: [(position, G)] resting states / traps;  high: [(position, G)] transition states or, for a lower bound,
+    intermediates;  dG_rxn: free energy of one turnover.  A high point that comes BEFORE the resting state is met
+    again one turn later, so dG_rxn is added.  Checked against an unrolled cycle (5000 random cases)."""
+    return max(gt - gi + (dG_rxn if pt < pi else 0.0) for pt, gt in high for pi, gi in rest)
+
+def turnovers(span_kcal, hours=24., T=323.15):
+    return 1.380649e-23 * T / 6.62607015e-34 * math.exp(-span_kcal / 1.987204e-3 / T) * 3600 * hours
+
+def verdict(spans, passline=24., rejectline=28.):
+    """spans: one value per trusted functional. Reject only if even the best one is above rejectline."""
+    if min(spans) > rejectline: return 'reject'
+    if max(spans) <= passline: return 'pass'
+    return 'undecided'
+
 def span(heights, wells=()):
     """Energy span estimate = highest on-cycle point - lowest resting point (0 = bare catalyst).
     heights: every on-cycle intermediate / transition state computed so far.

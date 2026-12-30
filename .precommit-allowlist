@@ -24,3 +24,6 @@ orca:opskit/examples/*
 
 # Supervisor job runner checks the ORCA normal-termination line to decide DONE/FAILED (source code only).
 orca:opskit/supervisor/server/*.sh
+
+# SLURM job runner greps for the ORCA normal-termination line to decide pass/fail (source code only).
+orca:opskit/hpc_slurm/bin/job.sh
